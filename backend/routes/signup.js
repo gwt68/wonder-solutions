@@ -10,6 +10,7 @@
 const express = require('express');
 const router = express.Router();
 const pool = require('../db/pool');
+const { createUserWithNumber } = require('../lib/provisionUser');
 
 // Which account new website signups belong to.
 // Your account is user id 4.
@@ -107,6 +108,75 @@ router.post('/', async (req, res) => {
     res.status(500).json({ error: 'Could not save your signup. Please try again.' });
   } finally {
     client.release();
+  }
+});
+
+
+// --- Invite links ---------------------------------------------------
+// PUBLIC. Someone with a valid invite token picks their own username and
+// password; the account and its phone number are created here.
+
+// Check a link before showing the form.
+router.get('/invite/:token', async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT name FROM user_invites
+        WHERE token = $1 AND used_at IS NULL AND expires_at > NOW()`,
+      [req.params.token]
+    );
+    if (!rows.length) {
+      return res.status(404).json({ error: 'That invite link has expired or has already been used.' });
+    }
+    res.json({ valid: true, name: rows[0].name || '' });
+  } catch (err) {
+    console.error('invite lookup failed:', err);
+    res.status(500).json({ error: 'Could not check that invite link.' });
+  }
+});
+
+// Claim a link and create the account.
+router.post('/invite/:token', async (req, res) => {
+  const username = (req.body.username || '').trim();
+  const password = req.body.password || '';
+  if (username.length < 3) return res.status(400).json({ error: 'Username must be at least 3 characters.' });
+  if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+
+  let invite = null;
+  try {
+    // Mark it used first, so two people opening the same link cannot both
+    // get an account (and we never buy two phone numbers for one invite).
+    const { rows } = await pool.query(
+      `UPDATE user_invites SET used_at = NOW()
+        WHERE token = $1 AND used_at IS NULL AND expires_at > NOW()
+        RETURNING id, name, area_code`,
+      [req.params.token]
+    );
+    if (!rows.length) {
+      return res.status(404).json({ error: 'That invite link has expired or has already been used.' });
+    }
+    invite = rows[0];
+
+    const user = await createUserWithNumber({
+      username,
+      password,
+      name: invite.name || username,
+      area_code: invite.area_code,
+    });
+
+    await pool.query('UPDATE user_invites SET created_user_id = $1 WHERE id = $2', [user.id, invite.id]);
+    res.status(201).json({ ok: true, username: user.username, phone: user.phone });
+  } catch (err) {
+    // Hand the link back so they can retry with a different username.
+    if (invite) {
+      try {
+        await pool.query('UPDATE user_invites SET used_at = NULL WHERE id = $1', [invite.id]);
+      } catch (e) { console.error('could not release invite:', e); }
+    }
+    if (err.code === '23505' || /duplicate key/i.test(err.message || '')) {
+      return res.status(409).json({ error: 'That username is already taken. Pick another one.' });
+    }
+    console.error('invite signup failed:', err);
+    res.status(500).json({ error: err.message || 'Could not finish setting up the account.' });
   }
 });
 

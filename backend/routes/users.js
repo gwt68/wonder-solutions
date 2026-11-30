@@ -4,6 +4,8 @@ const bcrypt = require('bcryptjs');
 const twilio = require('twilio');
 const pool = require('../db/pool');
 const { requireAuth, requireAdmin, requirePerm } = require('./auth');
+const crypto = require('crypto');
+const { createUserWithNumber } = require('../lib/provisionUser');
 
 router.use(requireAuth, requirePerm('can_manage_users'));
 
@@ -45,40 +47,35 @@ router.post('/', async (req, res) => {
   if (!password || password.length < 4) return res.status(400).json({ error: 'Password must be at least 4 characters' });
 
   try {
-    const client = twilioClient();
-    const available = await client.availablePhoneNumbers('US').local.list({ areaCode: area_code, limit: 1 });
-    if (!available.length) return res.status(400).json({ error: 'No numbers available for that area code' });
-
-    const purchased = await client.incomingPhoneNumbers.create({
-      phoneNumber: available[0].phoneNumber,
-      smsUrl: `${process.env.BASE_URL}/voice/sms-incoming`,
-      voiceUrl: `${process.env.BASE_URL}/voice/incoming`,
-      statusCallback: `${process.env.BASE_URL}/voice/incoming-status`,
-      statusCallbackMethod: 'POST',
-    });
-
-    if (process.env.TWILIO_MESSAGING_SERVICE_SID) {
-      try {
-        await client.messaging.v1
-          .services(process.env.TWILIO_MESSAGING_SERVICE_SID)
-          .phoneNumbers.create({ phoneNumberSid: purchased.sid });
-      } catch (msgErr) {
-        console.error('Could not add new number to Messaging Service (needs manual A2P registration):', msgErr.message);
-      }
-    }
-
-    const hash = await bcrypt.hash(password, 10);
-    const { rows } = await pool.query(
-      `INSERT INTO users (username, password_hash, name, phone, email, twilio_phone_number, twilio_phone_sid)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING id, username, name, phone, email, twilio_phone_number, is_admin, created_at`,
-      [username.trim(), hash, name || null, phone || null, email || null, purchased.phoneNumber, purchased.sid]
-    );
-    res.status(201).json(rows[0]);
+    const user = await createUserWithNumber({ username, password, name, phone, email, area_code });
+    res.status(201).json(user);
   } catch (err) {
     if (err.code === '23505') return res.status(409).json({ error: 'That username is already taken' });
     console.error(err);
-    res.status(500).json({ error: 'Failed to create user' });
+    res.status(err.status || 500).json({ error: err.message || 'Failed to create user' });
+  }
+});
+
+// A one-time link that lets someone set up their own login. The number is
+// bought when they finish, not when the link is made, so an unused invite
+// costs nothing.
+router.post('/invite', async (req, res) => {
+  const { name, area_code } = req.body;
+  if (!/^\d{3}$/.test(String(area_code || ''))) {
+    return res.status(400).json({ error: 'A three digit area code is required' });
+  }
+  try {
+    const token = crypto.randomBytes(24).toString('hex');
+    const { rows } = await pool.query(
+      `INSERT INTO user_invites (token, name, area_code, created_by, expires_at)
+       VALUES ($1, $2, $3, $4, NOW() + INTERVAL '7 days')
+       RETURNING token, expires_at`,
+      [token, name || null, String(area_code), req.userId]
+    );
+    res.status(201).json(rows[0]);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Could not create the invite' });
   }
 });
 

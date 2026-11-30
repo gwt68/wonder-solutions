@@ -188,9 +188,19 @@ export const api = {
     clearPin: (id) => request(`/users/${id}/clear-pin`, { method: 'POST' }),
     setPermissions: (id, perms) => request(`/users/${id}/permissions`, { method: 'PATCH', body: JSON.stringify(perms) }),
     list: () => request('/users'),
+    invite: (data) => request('/users/invite', { method: 'POST', body: JSON.stringify(data) }),
     create: (username, password, extra = {}) => request('/users', { method: 'POST', body: JSON.stringify({ username, password, ...extra }) }),
     update: (id, username, extra = {}) => request(`/users/${id}`, { method: 'PUT', body: JSON.stringify({ username, ...extra }) }),
     remove: (id) => request(`/users/${id}`, { method: 'DELETE' }),
+  },
+  invites: {
+    // Public — used by the signup page, no login needed.
+    check: (token) => request('/signup/invite/' + encodeURIComponent(token)),
+    redeem: (token, username, password) =>
+      request('/signup/invite/' + encodeURIComponent(token), {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      }),
   },
   conferenceCodes: {
     list: () => request('/conference-codes'),

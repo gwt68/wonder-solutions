@@ -8,6 +8,30 @@ export default function Users() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [showCreate, setShowCreate] = useState(false);
+  const [showInvite, setShowInvite] = useState(false);
+  const [inviting, setInviting] = useState(false);
+  const [inviteLink, setInviteLink] = useState(null);
+  const [inviteForm, setInviteForm] = useState({ name: '', area_code: '845' });
+
+  async function handleInvite(e) {
+    e.preventDefault();
+    setError('');
+    setSuccess('');
+    setInviteLink(null);
+    setInviting(true);
+    try {
+      const res = await api.users.invite({
+        name: inviteForm.name.trim() || null,
+        area_code: inviteForm.area_code.trim() || null,
+      });
+      const token = res.token || (res.invite && res.invite.token);
+      setInviteLink(window.location.origin + '/?invite=' + token);
+    } catch (err) {
+      setError(err.message || 'Could not create an invite link');
+    } finally {
+      setInviting(false);
+    }
+  }
   const [creating, setCreating] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
   const [expanded, setExpanded] = useState(null);
@@ -85,13 +109,67 @@ export default function Users() {
           <h1>Users</h1>
           <p>Give people their own login, contacts, messages, and phone number</p>
         </div>
-        <button className="btn" onClick={() => setShowCreate(!showCreate)}>
-          {showCreate ? 'Cancel' : '+ New User'}
-        </button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button className="btn secondary" onClick={() => setShowInvite(!showInvite)}>
+            {showInvite ? 'Cancel' : 'Invite link'}
+          </button>
+          <button className="btn" onClick={() => setShowCreate(!showCreate)}>
+            {showCreate ? 'Cancel' : '+ New User'}
+          </button>
+        </div>
       </div>
 
       {error && <div className="banner error">{error}</div>}
       {success && <div className="banner ok">{success}</div>}
+      {showInvite && (
+        <form className="card" onSubmit={handleInvite} style={{ marginBottom: 16, padding: 16 }}>
+          <h3 style={{ marginTop: 0 }}>Create an invite link</h3>
+          <p style={{ marginTop: 0, color: 'var(--muted)', fontSize: 13 }}>
+            Send the link to the person however you like. They pick their own username and
+            password, and their phone number is set up automatically. The link works once and
+            expires in 7 days.
+          </p>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+            <div>
+              <div style={{ fontSize: 13, marginBottom: 4 }}>Their name (optional)</div>
+              <input
+                value={inviteForm.name}
+                onChange={(e) => setInviteForm({ ...inviteForm, name: e.target.value })}
+                placeholder="e.g. Shloime Katz"
+              />
+            </div>
+            <div>
+              <div style={{ fontSize: 13, marginBottom: 4 }}>Area code for their number</div>
+              <input
+                value={inviteForm.area_code}
+                onChange={(e) => setInviteForm({ ...inviteForm, area_code: e.target.value })}
+                placeholder="845"
+                maxLength={3}
+                style={{ width: 90 }}
+              />
+            </div>
+          </div>
+          <button type="submit" className="btn" disabled={inviting}>
+            {inviting ? 'Creating...' : 'Create link'}
+          </button>
+          {inviteLink && (
+            <div style={{ marginTop: 14 }}>
+              <div style={{ fontSize: 13, marginBottom: 4 }}>Send them this link:</div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input readOnly value={inviteLink} onFocus={(e) => e.target.select()} style={{ flex: 1 }} />
+                <button
+                  type="button"
+                  className="btn secondary"
+                  onClick={() => { navigator.clipboard.writeText(inviteLink); setSuccess('Link copied'); }}
+                >
+                  Copy
+                </button>
+              </div>
+            </div>
+          )}
+        </form>
+      )}
+
 
       {showCreate && (
         <div className="card" style={{ padding: 20, marginBottom: 24, maxWidth: 520 }}>

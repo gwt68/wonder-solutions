@@ -11,6 +11,7 @@ import History from './pages/History.jsx';
 import Settings from './pages/Settings.jsx';
 import Users from './pages/Users.jsx';
 import Login from './pages/Login.jsx';
+import Redeem from './pages/Redeem.jsx';
 import { setToken, api } from './api.js';
 import { getLang, setLang, t } from './i18n.js';
 
@@ -55,6 +56,7 @@ export default function App() {
   }
   const [openConversationContactId, setOpenConversationContactId] = useState(null);
   const [loggedIn, setLoggedIn] = useState(!!localStorage.getItem('wonder_token'));
+  const [inviteToken] = useState(() => new URLSearchParams(window.location.search).get('invite'));
   const [isAdmin, setIsAdmin] = useState(localStorage.getItem('wonder_is_admin') === 'true');
 
   const FORCE_GROUPS_PORTAL = import.meta.env.VITE_PORTAL === 'groups';
@@ -84,6 +86,11 @@ export default function App() {
   function handleLogoutClick() {
     setToken(null);
     setLoggedIn(false);
+  }
+
+  // Someone opened an invite link - let them set up their own account.
+  if (inviteToken && !loggedIn) {
+    return <Redeem token={inviteToken} onDone={() => { window.location.href = '/'; }} />;
   }
 
   if (!loggedIn) {
