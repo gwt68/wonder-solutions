@@ -1,9 +1,19 @@
 import React, { useEffect, useState } from 'react';
+import DateRangeFilter, { resolveDateRange } from '../DateRangeFilter.jsx';
 import { api } from '../api.js';
 import PasswordInput from '../components/PasswordInput.jsx';
 
 export default function Users() {
   const [users, setUsers] = useState([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [showCosts, setShowCosts] = useState(false);
+  const [costsAllowed, setCostsAllowed] = useState(true);
+  const [costData, setCostData] = useState(null);
+  const [loadingCosts, setLoadingCosts] = useState(false);
+  const [costPreset, setCostPreset] = useState('30');
+  const [costFrom, setCostFrom] = useState('');
+  const [costTo, setCostTo] = useState('');
+  const [costUser, setCostUser] = useState('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -102,6 +112,48 @@ export default function Users() {
     }
   }
 
+  // Costs come from the server already totalled, so the date range and the
+  // user picker are sent up rather than filtered here.
+  useEffect(() => {
+    if (!showCosts || !costsAllowed) return;
+    let dropped = false;
+    const range = resolveDateRange(costPreset, costFrom, costTo);
+    setLoadingCosts(true);
+    api.users
+      .costs({
+        from: range.from ? range.from.toISOString() : null,
+        to: range.to ? range.to.toISOString() : null,
+        userId: costUser,
+      })
+      .then((d) => { if (!dropped) setCostData(d); })
+      .catch((err) => {
+        if (dropped) return;
+        // A manager without admin rights simply doesn't get this panel.
+        if (/admins only/i.test(err.message || '')) setCostsAllowed(false);
+        else setError(err.message);
+      })
+      .finally(() => { if (!dropped) setLoadingCosts(false); });
+    return () => { dropped = true; };
+  }, [showCosts, costsAllowed, costPreset, costFrom, costTo, costUser]);
+
+  const COST_LABELS = {
+    text: 'Text messages',
+    mms: 'Pictures and voice notes (MMS)',
+    call: 'Phone calls',
+    called_in: 'People calling in',
+    conference: 'Conference calls',
+    other: 'Other',
+  };
+
+  const q = userSearch.trim().toLowerCase();
+  const filteredUsers = !q ? users : users.filter((u) => (
+    (u.username || '').toLowerCase().includes(q) ||
+    (u.name || '').toLowerCase().includes(q) ||
+    (u.email || '').toLowerCase().includes(q) ||
+    (u.phone || '').toLowerCase().includes(q) ||
+    (u.twilio_phone_number || '').toLowerCase().includes(q)
+  ));
+
   return (
     <div>
       <div className="page-header">
@@ -110,6 +162,11 @@ export default function Users() {
           <p>Give people their own login, contacts, messages, and phone number</p>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
+          {costsAllowed && (
+            <button className="btn secondary" onClick={() => setShowCosts(!showCosts)}>
+              {showCosts ? 'Hide costs' : 'Costs'}
+            </button>
+          )}
           <button className="btn secondary" onClick={() => setShowInvite(!showInvite)}>
             {showInvite ? 'Cancel' : 'Invite link'}
           </button>
@@ -211,12 +268,107 @@ export default function Users() {
         </div>
       )}
 
+      {showCosts && costsAllowed && (
+        <div className="card" style={{ marginBottom: 16, padding: 16 }}>
+          <h3 style={{ marginTop: 0 }}>Costs</h3>
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 14 }}>
+            <DateRangeFilter
+              preset={costPreset}
+              setPreset={setCostPreset}
+              customFrom={costFrom}
+              setCustomFrom={setCostFrom}
+              customTo={costTo}
+              setCustomTo={setCostTo}
+            />
+            <select value={costUser} onChange={(e) => setCostUser(e.target.value)} style={{ maxWidth: 200 }}>
+              <option value="all">Everyone</option>
+              {users.map((u) => (
+                <option key={u.id} value={u.id}>{u.username}</option>
+              ))}
+            </select>
+          </div>
+
+          {loadingCosts ? (
+            <p style={{ color: 'var(--ink-soft)', margin: 0 }}>Adding it up…</p>
+          ) : !costData ? null : (
+            <>
+              <div style={{ fontSize: 22, fontWeight: 600, marginBottom: 2 }}>
+                ${Number(costData.total || 0).toFixed(4)}
+              </div>
+              <div style={{ fontSize: 12.5, color: 'var(--ink-soft)', marginBottom: 14 }}>
+                {costUser === 'all' ? 'Everyone' : (users.find((u) => String(u.id) === String(costUser))?.username || '')}
+                {costData.pending > 0 && ` · ${costData.pending} still being priced by the carrier`}
+              </div>
+
+              <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap' }}>
+                <div style={{ flex: '1 1 260px' }}>
+                  <div style={{ fontSize: 12.5, color: 'var(--ink-soft)', marginBottom: 4 }}>By type</div>
+                  <table className="data-table" style={{ fontSize: 13 }}>
+                    <thead>
+                      <tr><th>Type</th><th style={{ textAlign: 'right' }}>Count</th><th style={{ textAlign: 'right' }}>Cost</th></tr>
+                    </thead>
+                    <tbody>
+                      {costData.byType.length === 0 ? (
+                        <tr><td colSpan={3} style={{ color: 'var(--ink-soft)' }}>Nothing in this period</td></tr>
+                      ) : costData.byType.map((r) => (
+                        <tr key={r.kind}>
+                          <td>{COST_LABELS[r.kind] || r.kind}</td>
+                          <td style={{ textAlign: 'right' }}>{r.count}</td>
+                          <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>${Number(r.cost).toFixed(4)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {costUser === 'all' && (
+                  <div style={{ flex: '1 1 260px' }}>
+                    <div style={{ fontSize: 12.5, color: 'var(--ink-soft)', marginBottom: 4 }}>By user</div>
+                    <table className="data-table" style={{ fontSize: 13 }}>
+                      <thead>
+                        <tr><th>User</th><th style={{ textAlign: 'right' }}>Count</th><th style={{ textAlign: 'right' }}>Cost</th></tr>
+                      </thead>
+                      <tbody>
+                        {costData.byUser.length === 0 ? (
+                          <tr><td colSpan={3} style={{ color: 'var(--ink-soft)' }}>Nothing in this period</td></tr>
+                        ) : costData.byUser.map((r) => (
+                          <tr key={r.user_id || 'none'}>
+                            <td>{r.username || 'Deleted user'}</td>
+                            <td style={{ textAlign: 'right' }}>{r.count}</td>
+                            <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>${Number(r.cost).toFixed(4)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {users.length > 0 && (
+        <div style={{ marginBottom: 12, maxWidth: 320 }}>
+          <input
+            value={userSearch}
+            onChange={(e) => setUserSearch(e.target.value)}
+            placeholder="Search users by name, number or email"
+            style={{ width: '100%' }}
+          />
+        </div>
+      )}
+
       {loading ? (
         <p style={{ color: 'var(--ink-soft)' }}>Loading…</p>
       ) : users.length === 0 ? (
         <div className="empty-state">
           <h3>No users yet</h3>
           <p>Create your first user to get started.</p>
+        </div>
+      ) : filteredUsers.length === 0 ? (
+        <div className="empty-state">
+          <h3>No users match that search</h3>
         </div>
       ) : (
         <table className="data-table">
@@ -232,7 +384,7 @@ export default function Users() {
             </tr>
           </thead>
           <tbody>
-            {users.map((u) => (
+            {filteredUsers.map((u) => (
               <React.Fragment key={u.id}>
                 <tr>
                   <td>{u.username}</td>

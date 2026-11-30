@@ -79,6 +79,80 @@ router.post('/invite', async (req, res) => {
   }
 });
 
+// Cost report. Admin only - ordinary users must never see spend.
+// Outgoing broadcasts are priced on `sends`; inbound calls and conference
+// legs are priced on `call_ins`, so the two are unioned into one list.
+const COST_ITEMS = `
+  WITH items AS (
+    SELECT s.user_id,
+           CASE s.method
+             WHEN 'sms' THEN 'text'
+             WHEN 'call' THEN 'call'
+             WHEN 'voice_note' THEN 'mms'
+             ELSE COALESCE(s.method, 'other')
+           END AS kind,
+           ABS(s.cost) AS cost,
+           COALESCE(s.sent_at, s.created_at) AS at
+      FROM sends s
+     WHERE s.status = 'sent'
+    UNION ALL
+    SELECT ci.user_id,
+           CASE WHEN ci.conference_id IS NOT NULL THEN 'conference' ELSE 'called_in' END AS kind,
+           ABS(ci.cost) AS cost,
+           ci.started_at AS at
+      FROM call_ins ci
+  )
+`;
+
+const COST_WHERE = `
+   WHERE ($1::int IS NULL OR items.user_id = $1)
+     AND ($2::timestamptz IS NULL OR items.at >= $2)
+     AND ($3::timestamptz IS NULL OR items.at <= $3)
+`;
+
+router.get('/costs', async (req, res) => {
+  if (!req.isAdmin) return res.status(403).json({ error: 'Admins only' });
+  const { from, to, user_id } = req.query;
+  const scope = user_id && user_id !== 'all' ? parseInt(user_id, 10) : null;
+  const params = [Number.isNaN(scope) ? null : scope, from || null, to || null];
+
+  try {
+    const [byType, byUser] = await Promise.all([
+      pool.query(
+        `${COST_ITEMS}
+         SELECT items.kind,
+                COUNT(*)::int AS count,
+                COALESCE(SUM(items.cost), 0) AS cost,
+                COUNT(*) FILTER (WHERE items.cost IS NULL)::int AS pending
+           FROM items ${COST_WHERE}
+          GROUP BY items.kind
+          ORDER BY COALESCE(SUM(items.cost), 0) DESC`,
+        params
+      ),
+      pool.query(
+        `${COST_ITEMS}
+         SELECT items.user_id,
+                u.username,
+                COUNT(*)::int AS count,
+                COALESCE(SUM(items.cost), 0) AS cost,
+                COUNT(*) FILTER (WHERE items.cost IS NULL)::int AS pending
+           FROM items LEFT JOIN users u ON u.id = items.user_id
+           ${COST_WHERE}
+          GROUP BY items.user_id, u.username
+          ORDER BY COALESCE(SUM(items.cost), 0) DESC`,
+        params
+      ),
+    ]);
+
+    const total = byType.rows.reduce((sum, r) => sum + parseFloat(r.cost || 0), 0);
+    const pending = byType.rows.reduce((sum, r) => sum + (r.pending || 0), 0);
+    res.json({ byType: byType.rows, byUser: byUser.rows, total, pending });
+  } catch (err) {
+    console.error('cost report error:', err);
+    res.status(500).json({ error: 'Failed to work out the costs' });
+  }
+});
+
 router.put('/:id', async (req, res) => {
   const { username, password, name, phone, email } = req.body;
   if (!username || username.trim().length < 2) return res.status(400).json({ error: 'Username must be at least 2 characters' });
