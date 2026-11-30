@@ -153,6 +153,72 @@ router.get('/costs', async (req, res) => {
   }
 });
 
+// The individual broadcasts and calls behind a figure in the cost report.
+// Sends are rolled up per broadcast; each inbound call stands on its own.
+router.get('/costs/detail', async (req, res) => {
+  if (!req.isAdmin) return res.status(403).json({ error: 'Admins only' });
+  const { from, to, user_id, kind } = req.query;
+  const scoped = user_id && user_id !== 'all' ? parseInt(user_id, 10) : null;
+  const params = [
+    Number.isNaN(scoped) ? null : scoped,
+    from || null,
+    to || null,
+    kind && kind !== 'all' ? kind : null,
+  ];
+
+  try {
+    const { rows } = await pool.query(
+      `WITH send_items AS (
+         SELECT COALESCE(s.batch_id::text, 'legacy-' || s.id::text) AS ref,
+                s.user_id,
+                CASE s.method
+                  WHEN 'sms' THEN 'text'
+                  WHEN 'call' THEN 'call'
+                  WHEN 'voice_note' THEN 'mms'
+                  ELSE COALESCE(s.method, 'other')
+                END AS kind,
+                ABS(s.cost) AS cost,
+                COALESCE(s.sent_at, s.created_at) AS at,
+                m.title AS label
+           FROM sends s JOIN messages m ON m.id = s.message_id
+          WHERE s.status = 'sent'
+       ),
+       call_items AS (
+         SELECT 'callin-' || ci.id::text AS ref,
+                ci.user_id,
+                CASE WHEN ci.conference_id IS NOT NULL THEN 'conference' ELSE 'called_in' END AS kind,
+                ABS(ci.cost) AS cost,
+                ci.started_at AS at,
+                ci.from_phone_number AS label
+           FROM call_ins ci
+       ),
+       items AS (SELECT * FROM send_items UNION ALL SELECT * FROM call_items)
+       SELECT items.ref,
+              items.kind,
+              MIN(items.label) AS label,
+              MIN(items.user_id) AS user_id,
+              MIN(u.username) AS username,
+              COUNT(*)::int AS count,
+              COALESCE(SUM(items.cost), 0) AS cost,
+              COUNT(*) FILTER (WHERE items.cost IS NULL)::int AS pending,
+              MAX(items.at) AS at
+         FROM items LEFT JOIN users u ON u.id = items.user_id
+        WHERE ($1::int IS NULL OR items.user_id = $1)
+          AND ($2::timestamptz IS NULL OR items.at >= $2)
+          AND ($3::timestamptz IS NULL OR items.at <= $3)
+          AND ($4::text IS NULL OR items.kind = $4)
+        GROUP BY items.ref, items.kind
+        ORDER BY MAX(items.at) DESC
+        LIMIT 300`,
+      params
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error('cost detail error:', err);
+    res.status(500).json({ error: 'Failed to load the breakdown' });
+  }
+});
+
 router.put('/:id', async (req, res) => {
   const { username, password, name, phone, email } = req.body;
   if (!username || username.trim().length < 2) return res.status(400).json({ error: 'Username must be at least 2 characters' });

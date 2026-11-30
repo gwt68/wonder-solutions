@@ -14,6 +14,9 @@ export default function Users() {
   const [costFrom, setCostFrom] = useState('');
   const [costTo, setCostTo] = useState('');
   const [costUser, setCostUser] = useState('all');
+  const [drillKind, setDrillKind] = useState(null);
+  const [detailRows, setDetailRows] = useState(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -135,6 +138,27 @@ export default function Users() {
       .finally(() => { if (!dropped) setLoadingCosts(false); });
     return () => { dropped = true; };
   }, [showCosts, costsAllowed, costPreset, costFrom, costTo, costUser]);
+
+  // Clicking a type or a user opens the individual broadcasts and calls
+  // that add up to the figure they clicked.
+  const drilling = showCosts && costsAllowed && (drillKind || costUser !== 'all');
+  useEffect(() => {
+    if (!drilling) { setDetailRows(null); return; }
+    let dropped = false;
+    const range = resolveDateRange(costPreset, costFrom, costTo);
+    setLoadingDetail(true);
+    api.users
+      .costDetail({
+        from: range.from ? range.from.toISOString() : null,
+        to: range.to ? range.to.toISOString() : null,
+        userId: costUser,
+        kind: drillKind,
+      })
+      .then((d) => { if (!dropped) setDetailRows(d); })
+      .catch((err) => { if (!dropped) setError(err.message); })
+      .finally(() => { if (!dropped) setLoadingDetail(false); });
+    return () => { dropped = true; };
+  }, [drilling, drillKind, costPreset, costFrom, costTo, costUser]);
 
   const COST_LABELS = {
     text: 'Text messages',
@@ -311,7 +335,11 @@ export default function Users() {
                       {costData.byType.length === 0 ? (
                         <tr><td colSpan={3} style={{ color: 'var(--ink-soft)' }}>Nothing in this period</td></tr>
                       ) : costData.byType.map((r) => (
-                        <tr key={r.kind}>
+                        <tr
+                          key={r.kind}
+                          onClick={() => setDrillKind(drillKind === r.kind ? null : r.kind)}
+                          style={{ cursor: 'pointer', background: drillKind === r.kind ? 'var(--accent-soft)' : undefined }}
+                        >
                           <td>{COST_LABELS[r.kind] || r.kind}</td>
                           <td style={{ textAlign: 'right' }}>{r.count}</td>
                           <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>${Number(r.cost).toFixed(4)}</td>
@@ -332,7 +360,11 @@ export default function Users() {
                         {costData.byUser.length === 0 ? (
                           <tr><td colSpan={3} style={{ color: 'var(--ink-soft)' }}>Nothing in this period</td></tr>
                         ) : costData.byUser.map((r) => (
-                          <tr key={r.user_id || 'none'}>
+                          <tr
+                            key={r.user_id || 'none'}
+                            onClick={() => { if (r.user_id) { setCostUser(String(r.user_id)); setDrillKind(null); } }}
+                            style={{ cursor: r.user_id ? 'pointer' : 'default' }}
+                          >
                             <td>{r.username || 'Deleted user'}</td>
                             <td style={{ textAlign: 'right' }}>{r.count}</td>
                             <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>${Number(r.cost).toFixed(4)}</td>
@@ -343,6 +375,66 @@ export default function Users() {
                   </div>
                 )}
               </div>
+
+              {drilling && (
+                <div style={{ marginTop: 18, borderTop: '1px solid var(--line)', paddingTop: 14 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
+                    <div style={{ fontSize: 12.5, color: 'var(--ink-soft)' }}>
+                      {drillKind ? (COST_LABELS[drillKind] || drillKind) : 'Everything'}
+                      {costUser !== 'all' && ` · ${users.find((u) => String(u.id) === String(costUser))?.username || ''}`}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      style={{ padding: '2px 10px', fontSize: 12 }}
+                      onClick={() => { setDrillKind(null); setCostUser('all'); }}
+                    >
+                      Clear
+                    </button>
+                  </div>
+
+                  {loadingDetail ? (
+                    <p style={{ color: 'var(--ink-soft)', margin: 0 }}>Loading…</p>
+                  ) : !detailRows || detailRows.length === 0 ? (
+                    <p style={{ color: 'var(--ink-soft)', margin: 0 }}>Nothing in this period</p>
+                  ) : (
+                    <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+                      <table className="data-table" style={{ fontSize: 13 }}>
+                        <thead>
+                          <tr>
+                            <th>When</th>
+                            <th>What</th>
+                            <th>Type</th>
+                            {costUser === 'all' && <th>User</th>}
+                            <th style={{ textAlign: 'right' }}>Count</th>
+                            <th style={{ textAlign: 'right' }}>Cost</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {detailRows.map((r) => (
+                            <tr key={r.ref}>
+                              <td style={{ whiteSpace: 'nowrap' }}>{r.at ? new Date(r.at).toLocaleString() : '—'}</td>
+                              <td>{r.label || '(untitled)'}</td>
+                              <td style={{ whiteSpace: 'nowrap' }}>{COST_LABELS[r.kind] || r.kind}</td>
+                              {costUser === 'all' && <td>{r.username || '—'}</td>}
+                              <td style={{ textAlign: 'right' }}>{r.count}</td>
+                              <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap' }}>
+                                ${Number(r.cost).toFixed(4)}
+                                {r.pending > 0 && <span style={{ color: 'var(--ink-faint)' }} title={`${r.pending} still pricing`}> *</span>}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      {detailRows.length === 300 && (
+                        <p style={{ fontSize: 12, color: 'var(--ink-faint)', margin: '6px 0 0' }}>
+                          Showing the 300 most recent. Narrow the dates to see further back.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>

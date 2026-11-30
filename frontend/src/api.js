@@ -204,6 +204,15 @@ export const api = {
       const qs = p.toString();
       return request('/users/costs' + (qs ? '?' + qs : ''));
     },
+    costDetail: ({ from, to, userId, kind } = {}) => {
+      const p = new URLSearchParams();
+      if (from) p.set('from', from);
+      if (to) p.set('to', to);
+      if (userId && userId !== 'all') p.set('user_id', userId);
+      if (kind) p.set('kind', kind);
+      const qs = p.toString();
+      return request('/users/costs/detail' + (qs ? '?' + qs : ''));
+    },
     create: (username, password, extra = {}) => request('/users', { method: 'POST', body: JSON.stringify({ username, password, ...extra }) }),
     update: (id, username, extra = {}) => request(`/users/${id}`, { method: 'PUT', body: JSON.stringify({ username, ...extra }) }),
     remove: (id) => request(`/users/${id}`, { method: 'DELETE' }),
