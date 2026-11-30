@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { api, audioUrl, imageUrl } from '../api.js';
-import { groupSendsIntoBroadcasts } from '../broadcastUtils.js';
+import { batchRowToBroadcast } from '../broadcastUtils.js';
 import CalledIn from './CalledIn.jsx';
 import DateRangeFilter, { resolveDateRange, inDateRange } from '../DateRangeFilter.jsx';
 import { t, tf } from '../i18n.js';
@@ -89,28 +89,18 @@ function sortRecipients(list, field, dir) {
 }
 
 function replyCount(b) {
-  return b.recipients.filter((r) => r.reply_text).length;
+  return b.replyCountTotal || 0;
 }
 
 // Twilio returns price on a later status callback, so a just-sent broadcast
 // can have rows with no cost yet. Track that so the total isn't read as final.
 function costSummary(b) {
-  let total = 0;
-  let charged = 0;
-  let pending = 0;
-  b.recipients.forEach((r) => {
-    const raw = r.cost;
-    if (raw === null || raw === undefined || raw === '') {
-      // Only count as pending if the send actually went out.
-      if (r.status === 'sent') pending += 1;
-      return;
-    }
-    const n = Math.abs(parseFloat(raw));
-    if (Number.isNaN(n)) return;
-    total += n;
-    charged += 1;
-  });
-  return { total, charged, pending };
+  const pending = b.pendingCost || 0;
+  return {
+    total: b.totalCost || 0,
+    charged: Math.max((b.counts.sent || 0) - pending, 0),
+    pending,
+  };
 }
 
 export default function History({ onNavigateToConversation, isAdmin = false }) {
@@ -134,7 +124,10 @@ export default function History({ onNavigateToConversation, isAdmin = false }) {
   const ALL_COLUMNS = getAllColumns().filter((c) => !c.adminOnly || canViewCosts);
   const DEFAULT_VISIBLE = ALL_COLUMNS.filter((c) => c.default).map((c) => c.key);
 
-  const [sends, setSends] = useState([]);
+  const [batches, setBatches] = useState([]);
+  const [recipientsByBatch, setRecipientsByBatch] = useState({});
+  const [loadingRecipients, setLoadingRecipients] = useState(new Set());
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(new Set());
@@ -193,11 +186,15 @@ export default function History({ onNavigateToConversation, isAdmin = false }) {
     if (onNavigateToConversation) onNavigateToConversation(contactId);
   }
 
+  // The list pulls one row per broadcast, never the individual sends. A few
+  // large broadcasts used to be enough to push older ones out of the query
+  // entirely; now the recipients are fetched per broadcast, when you open one.
   async function load() {
     setLoading(true);
     try {
       const userIdParam = userFilter === 'me' ? null : userFilter;
-      setSends(await api.sends.list(userIdParam));
+      setBatches(await api.sends.batches(userIdParam, debouncedQuery));
+      setRecipientsByBatch({});
     } catch (err) {
       setError(err.message);
     } finally {
@@ -205,7 +202,40 @@ export default function History({ onNavigateToConversation, isAdmin = false }) {
     }
   }
 
-  useEffect(() => { load(); }, [userFilter]);
+  useEffect(() => { load(); }, [userFilter, debouncedQuery]);
+
+  // Searching runs on the server, so wait for a pause in the typing.
+  useEffect(() => {
+    const id = setTimeout(() => setDebouncedQuery(searchQuery.trim()), 300);
+    return () => clearTimeout(id);
+  }, [searchQuery]);
+
+  async function loadRecipients(batchId) {
+    if (recipientsByBatch[batchId]) return recipientsByBatch[batchId];
+    setLoadingRecipients((prev) => new Set(prev).add(batchId));
+    try {
+      const rows = await api.sends.batchRecipients(batchId);
+      setRecipientsByBatch((prev) => ({ ...prev, [batchId]: rows }));
+      return rows;
+    } catch (err) {
+      setError(err.message);
+      return [];
+    } finally {
+      setLoadingRecipients((prev) => {
+        const next = new Set(prev);
+        next.delete(batchId);
+        return next;
+      });
+    }
+  }
+
+  // After changing one recipient, reload the summary and re-open whatever
+  // the person had expanded, so the row they are looking at stays filled in.
+  async function reloadKeepingOpen() {
+    const open = [...expanded];
+    await load();
+    await Promise.all(open.map((id) => loadRecipients(id)));
+  }
 
   useEffect(() => {
     if (isAdmin) {
@@ -217,7 +247,7 @@ export default function History({ onNavigateToConversation, isAdmin = false }) {
     if (!confirm(t('history_confirm_remove_recipient'))) return;
     try {
       await api.sends.remove(id);
-      await load();
+      await reloadKeepingOpen();
     } catch (err) {
       setError(err.message);
     }
@@ -238,25 +268,31 @@ export default function History({ onNavigateToConversation, isAdmin = false }) {
   }
 
   function toggleExpand(batchId) {
+    const opening = !expanded.has(batchId);
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(batchId)) next.delete(batchId); else next.add(batchId);
       return next;
     });
+    if (opening) loadRecipients(batchId);
   }
 
-  const allBroadcasts = useMemo(() => groupSendsIntoBroadcasts(sends), [sends]);
+  const allBroadcasts = useMemo(
+    () => batches.map((row) => {
+      const b = batchRowToBroadcast(row);
+      const loaded = recipientsByBatch[b.batchId];
+      if (loaded) {
+        b.recipients = loaded;
+        b.recipientsLoaded = true;
+      }
+      return b;
+    }),
+    [batches, recipientsByBatch]
+  );
 
   const visibleBroadcasts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    let filtered = !q ? [...allBroadcasts] : allBroadcasts.filter((b) => {
-      if ((b.messageTitle || '').toLowerCase().includes(q)) return true;
-      if ((b.messageText || '').toLowerCase().includes(q)) return true;
-      return b.recipients.some((r) =>
-        (r.contact_name || '').toLowerCase().includes(q) ||
-        (r.phone_number || '').toLowerCase().includes(q)
-      );
-    });
+    // The search runs on the server, so everything here already matched.
+    let filtered = [...allBroadcasts];
     if (statusFilter !== 'all') {
       filtered = filtered.filter((b) => b.overallStatus === statusFilter);
     }
@@ -338,9 +374,10 @@ export default function History({ onNavigateToConversation, isAdmin = false }) {
     setExportOpen(false);
   }
 
-function exportSingleBroadcast(b) {
+async function exportSingleBroadcast(b) {
+    const recips = await loadRecipients(b.batchId);
     const d = broadcastDate(b);
-    const rows = b.recipients.map((r) => {
+    const rows = recips.map((r) => {
       const row = {
         Date: d ? d.toLocaleString() : '',
         Message: b.messageTitle || t('label_untitled_message'),
@@ -366,7 +403,10 @@ function exportSingleBroadcast(b) {
     XLSX.writeFile(wb, `${safeTitle}-${new Date().toISOString().slice(0, 10)}.xlsx`);
   }
 
-  function exportEverything() {
+  async function exportEverything() {
+    if (allBroadcasts.length > 25 && !window.confirm(
+      `This collects the recipients of all ${allBroadcasts.length} broadcasts and may take a moment. Carry on?`
+    )) return;
     const cols = ALL_COLUMNS; // every column, admin-filtered
     const summary = allBroadcasts.map((b) => {
       const row = {};
@@ -375,9 +415,11 @@ function exportSingleBroadcast(b) {
     });
 
     const detail = [];
-    allBroadcasts.forEach((b) => {
+    for (const b of allBroadcasts) {
       const d = broadcastDate(b);
-      b.recipients.forEach((r) => {
+      // eslint-disable-next-line no-await-in-loop
+      const recips = await loadRecipients(b.batchId);
+      recips.forEach((r) => {
         const row = {
           Date: d ? d.toLocaleString() : '',
           Message: b.messageTitle || t('label_untitled_message'),
@@ -397,7 +439,7 @@ function exportSingleBroadcast(b) {
         }
         detail.push(row);
       });
-    });
+    }
 
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summary), 'Broadcasts');
@@ -411,7 +453,7 @@ function exportSingleBroadcast(b) {
     try {
       const r = await api.sends.retryBatch(batchId);
       alert(`Resending to ${r.retried} contact${r.retried === 1 ? '' : 's'}.`);
-      load();
+      reloadKeepingOpen();
     } catch (err) {
       alert(err.message);
     }
@@ -421,7 +463,7 @@ function exportSingleBroadcast(b) {
     try {
       const r = await api.sends.retryOne(id);
       if (r.status !== 'sent') alert(r.error_message || 'Still failing.');
-      load();
+      reloadKeepingOpen();
     } catch (err) {
       alert(err.message);
     }
@@ -432,9 +474,8 @@ function exportSingleBroadcast(b) {
   // When the search matched people rather than the message, the expanded list
   // shows only those people — otherwise everyone.
   function matchingRecipients(b) {
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedQuery.toLowerCase();
     if (!q) return b.recipients;
-    if ((b.title || '').toLowerCase().includes(q)) return b.recipients;
     const hits = b.recipients.filter((s) =>
       (s.contact_name || '').toLowerCase().includes(q) ||
       (s.phone_number || '').toLowerCase().includes(q)
@@ -758,7 +799,7 @@ const canViewCalledIn = isAdmin || (() => {
                             </div>
                           )}
 
-                          {b.recipients.some((s) => s.status === 'failed' || ['failed','undelivered'].includes(s.delivery_status)) && (
+                          {b.failedCount > 0 && (
                             <button
                               type="button"
                               className="btn secondary"
@@ -829,6 +870,13 @@ const canViewCalledIn = isAdmin || (() => {
                                     </tr>
                                   </thead>
                                   <tbody>
+                                    {!b.recipientsLoaded && (
+                                      <tr>
+                                        <td colSpan={canViewCosts ? 9 : 8} style={{ color: 'var(--ink-soft)', fontSize: 13 }}>
+                                          Loading the recipients...
+                                        </td>
+                                      </tr>
+                                    )}
                                     {sortRecipients(matchingRecipients(b), recipSortField, recipSortDir).map((s) => {
                                       const duration = formatDuration(s.call_duration);
                                       const isReplyOpen = expandedReplyId === s.id;

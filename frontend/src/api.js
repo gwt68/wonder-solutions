@@ -178,7 +178,14 @@ export const api = {
     listForContact: (contactId) => request(`/sends?contact_id=${contactId}`),
     remove: (id) => request(`/sends/${id}`, { method: 'DELETE' }),
     cancelBatch: (batchId) => request(`/sends/batch/${batchId}/cancel`, { method: 'PUT' }),
-    batches: (userId) => request(userId ? '/sends/batches?user_id=' + userId : '/sends/batches'),
+    batches: (userId, search) => {
+      const p = new URLSearchParams();
+      if (userId) p.set('user_id', userId);
+      if (search) p.set('search', search);
+      const qs = p.toString();
+      return request('/sends/batches' + (qs ? '?' + qs : ''));
+    },
+    batchRecipients: (batchId) => request('/sends/batch/' + encodeURIComponent(batchId) + '/recipients'),
     getBatch: (batchId) => request('/sends/batch/' + batchId),
     updateBatch: (batchId, data) => request('/sends/batch/' + batchId, { method: 'PUT', body: JSON.stringify(data) }),
     retryBatch: (batchId) => request(`/sends/batch/${batchId}/retry`, { method: 'POST' }),

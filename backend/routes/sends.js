@@ -288,7 +288,7 @@ router.get('/', async (req, res) => {
 // One row per broadcast, totalled in the database. Grouping in the browser
 // meant a single large send used up the row limit and hid the rest.
 router.get('/batches', async (req, res) => {
-  const { user_id } = req.query;
+  const { user_id, search } = req.query;
   const seeAll = req.isAdmin || req.canViewAllHistory === true;
   let scope;
   if (seeAll && user_id === 'all') scope = null;
@@ -301,6 +301,11 @@ router.get('/batches', async (req, res) => {
               MIN(s.user_id) AS user_id,
               MIN(m.title) AS message_title,
               MIN(m.type) AS message_type,
+              MIN(m.text_content) AS message_text,
+              MIN(s.message_id)::int AS message_id,
+              MIN(m.audio_url) AS message_audio_url,
+              BOOL_OR(m.audio_data IS NOT NULL) AS message_has_uploaded_audio,
+              COUNT(*) FILTER (WHERE r.id IS NOT NULL)::int AS reply_count,
               BOOL_OR(m.image_data IS NOT NULL) AS message_has_image,
               COUNT(*)::int AS recipients,
               COUNT(*) FILTER (WHERE s.status = 'sent' AND s.delivery_status IS DISTINCT FROM 'failed' AND s.delivery_status IS DISTINCT FROM 'undelivered')::int AS sent,
@@ -318,11 +323,24 @@ router.get('/batches', async (req, res) => {
               MAX(COALESCE(s.scheduled_at, s.created_at)) AS sort_time
          FROM sends s
          JOIN messages m ON m.id = s.message_id
+         JOIN contacts c ON c.id = s.contact_id
+         LEFT JOIN LATERAL (
+           SELECT id FROM messages
+            WHERE is_reply = TRUE AND reply_contact_id = c.id AND created_at > s.sent_at
+            ORDER BY created_at ASC LIMIT 1
+         ) r ON TRUE
         WHERE ($1::int IS NULL OR s.user_id = $1) AND s.is_conversation_reply = FALSE
+          AND ($2::text IS NULL
+               OR m.title ILIKE '%' || $2 || '%'
+               OR m.text_content ILIKE '%' || $2 || '%'
+               OR EXISTS (SELECT 1 FROM sends s2 JOIN contacts c2 ON c2.id = s2.contact_id
+                           WHERE (c2.name ILIKE '%' || $2 || '%' OR c2.phone_number ILIKE '%' || $2 || '%')
+                             AND COALESCE(s2.batch_id::text, 'legacy-' || s2.id::text)
+                                 = COALESCE(s.batch_id::text, 'legacy-' || s.id::text)))
         GROUP BY COALESCE(s.batch_id::text, 'legacy-' || s.id::text)
         ORDER BY MAX(COALESCE(s.scheduled_at, s.created_at)) DESC
         LIMIT 500`,
-      [scope]
+      [scope, (search || '').trim() || null]
     );
     res.json(rows);
   } catch (err) {
@@ -438,6 +456,43 @@ router.put('/batch/:batchId/cancel', async (req, res) => {
 });
 
 // One scheduled broadcast, with everything the edit form needs.
+// Per-recipient detail for one broadcast. History calls this only when you
+// expand a row, so the list page never has to pull every send row at once.
+router.get('/batch/:batchId/recipients', async (req, res) => {
+  const scope = req.isAdmin || req.canViewAllHistory === true ? null : req.userId;
+  const batchId = req.params.batchId;
+  const legacy = batchId.startsWith('legacy-');
+  try {
+    const { rows } = await pool.query(
+      `SELECT s.*, COALESCE(s.method, c.preferred_method) AS effective_method,
+              COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), c.name) AS contact_name,
+              c.phone_number, c.preferred_method,
+              m.title AS message_title, m.type AS message_type,
+              m.text_content AS message_text, m.audio_url AS message_audio_url,
+              (m.audio_data IS NOT NULL) AS message_has_uploaded_audio,
+              (m.image_data IS NOT NULL) AS message_has_image,
+              r.id AS reply_id, r.text_content AS reply_text, r.created_at AS reply_at
+         FROM sends s
+         JOIN contacts c ON c.id = s.contact_id
+         JOIN messages m ON m.id = s.message_id
+         LEFT JOIN LATERAL (
+           SELECT id, text_content, created_at FROM messages
+            WHERE is_reply = TRUE AND reply_contact_id = c.id AND created_at > s.sent_at
+            ORDER BY created_at ASC LIMIT 1
+         ) r ON TRUE
+        WHERE ($1::int IS NULL OR s.user_id = $1)
+          AND s.is_conversation_reply = FALSE
+          AND ${legacy ? 's.id = $2::int' : 's.batch_id = $2'}
+        ORDER BY contact_name NULLS LAST`,
+      [scope, legacy ? parseInt(batchId.slice(7), 10) : batchId]
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error('batch recipients error:', err);
+    res.status(500).json({ error: 'Failed to load the recipients' });
+  }
+});
+
 router.get('/batch/:batchId', async (req, res) => {
   const scope = req.isAdmin ? null : req.userId;
   try {

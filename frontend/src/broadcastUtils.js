@@ -88,3 +88,50 @@ export function groupSendsIntoBroadcasts(sends) {
   broadcasts.sort((a, b) => new Date(b.sortTime) - new Date(a.sortTime));
   return broadcasts;
 }
+
+
+// Builds the same broadcast shape from a single /sends/batches summary row.
+// The counts, cost and reply total are worked out in SQL across the whole
+// batch, so they stay correct even though `recipients` is empty until the
+// row is opened and its people are fetched.
+export function batchRowToBroadcast(row) {
+  const total = row.recipients || 0;
+  const counts = {
+    sent: row.sent || 0,
+    failed: row.failed || 0,
+    scheduled: row.scheduled || 0,
+    canceled: row.canceled || 0,
+  };
+
+  let overallStatus = 'completed';
+  if (total > 0 && counts.scheduled === total) overallStatus = 'scheduled';
+  else if (total > 0 && counts.canceled === total) overallStatus = 'canceled';
+  else if (counts.sent + counts.failed + counts.canceled < total) overallStatus = 'active';
+
+  return {
+    batchId: row.batch_id,
+    userId: row.user_id,
+    messageId: row.message_id,
+    messageTitle: row.message_title,
+    messageType: row.message_type,
+    messageText: row.message_text,
+    messageAudioUrl: row.message_audio_url,
+    messageHasUploadedAudio: row.message_has_uploaded_audio,
+    messageHasImage: row.message_has_image,
+    createdAt: row.sort_time,
+    scheduledAt: row.scheduled_at,
+    latestSentAt: row.latest_sent_at,
+    sortTime: row.sort_time,
+    counts,
+    total,
+    failedCount: counts.failed,
+    totalCost: Math.abs(parseFloat(row.total_cost) || 0),
+    pendingCost: row.pending_cost || 0,
+    costUnit: row.cost_unit || 'USD',
+    replyCountTotal: row.reply_count || 0,
+    singleMethod: row.method_count === 1 ? row.single_method : null,
+    overallStatus,
+    recipients: [],
+    recipientsLoaded: false,
+  };
+}
