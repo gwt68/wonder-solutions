@@ -58,9 +58,9 @@ router.post('/sms-status', async (req, res) => {
         [MessageStatus, errorText(ErrorCode, ErrorMessage), MessageSid]
       );
 
-      // 30005 is a number that does not exist, 30006 a landline. Neither will
+      // 30005 is a number that does not exist, 30006 a landline, 21610 someone
       // ever work, so the contact is flagged and skipped on future sends.
-      if (ErrorCode === '30005' || ErrorCode === '30006') {
+      if (ErrorCode === '30005' || ErrorCode === '30006' || ErrorCode === '21610') {
         await pool.query(
           `UPDATE contacts SET undeliverable_code = $1, undeliverable_at = NOW()
              WHERE id = (SELECT contact_id FROM sends WHERE twilio_sid = $2)`,

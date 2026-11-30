@@ -205,7 +205,7 @@ async function createSendBatch({ message_id, recipients, scheduled_at, userId, i
     if (!validMethods.length) validMethods.push(contact.preferred_method);
     // A number that does not exist is skipped outright; a landline can still
     // take a phone call, just not a text.
-    const sendable = contact.undeliverable_code === '30006'
+    const sendable = ['30006', '21610'].includes(contact.undeliverable_code)
       ? validMethods.filter((m) => m === 'call')
       : contact.undeliverable_code ? [] : validMethods;
     if (!sendable.length) { skipped += 1; continue; }
@@ -303,7 +303,7 @@ router.get('/batches', async (req, res) => {
               MIN(m.type) AS message_type,
               BOOL_OR(m.image_data IS NOT NULL) AS message_has_image,
               COUNT(*)::int AS recipients,
-              COUNT(*) FILTER (WHERE s.status = 'sent')::int AS sent,
+              COUNT(*) FILTER (WHERE s.status = 'sent' AND s.delivery_status IS DISTINCT FROM 'failed' AND s.delivery_status IS DISTINCT FROM 'undelivered')::int AS sent,
               COUNT(*) FILTER (WHERE s.status = 'failed'
                                OR s.delivery_status IN ('failed', 'undelivered'))::int AS failed,
               COUNT(*) FILTER (WHERE s.status = 'scheduled')::int AS scheduled,

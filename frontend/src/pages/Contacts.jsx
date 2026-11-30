@@ -674,7 +674,7 @@ export default function Contacts() {
                             try { await api.contacts.clearUndeliverable(c.id); await load(); } catch (e) { setError(e.message); }
                           }}
                         >
-                          {c.undeliverable_code === '30006' ? 'No texts' : 'Bad number'}
+                          {c.undeliverable_code === '21610' ? 'Opted out' : c.undeliverable_code === '30006' ? 'No texts' : 'Bad number'}
                         </span>
                       )}
                     </td>

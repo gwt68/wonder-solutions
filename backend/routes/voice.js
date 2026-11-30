@@ -2997,6 +2997,23 @@ router.post('/sms-incoming', async (req, res) => {
       const gn = await lookupGroupNumber(to);
       if (gn) { user = gn.user; directGroupId = gn.group.id; }
     }
+    // STOP and its variants are intercepted by the carrier, which blocks the
+    // number before our next send even goes out. Flag the contact so
+    // broadcasts skip their texts; phone calls still reach them. We send no
+    // reply - the carrier sends its own, and answering a STOP is not allowed.
+    const OPT_OUT_WORDS = ['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT'];
+    if (user && OPT_OUT_WORDS.includes(body.toUpperCase())) {
+      await pool.query(
+        `UPDATE contacts SET undeliverable_code = '21610', undeliverable_at = NOW()
+           WHERE user_id = $1
+             AND right(regexp_replace(phone_number, '\\D', '', 'g'), 10)
+               = right(regexp_replace($2, '\\D', '', 'g'), 10)`,
+        [user.id, from]
+      ).catch((e) => console.error('could not flag opt-out:', e.message));
+      console.log('opt-out flagged for', from);
+      return res.type('text/xml').send(twiml.toString());
+    }
+
     if (user && directGroupId && body) {
        const reply = await handleGroupPost({ user, from, body, directGroupId });
       if (reply !== null) {
