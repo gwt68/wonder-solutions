@@ -277,11 +277,57 @@ router.get('/', async (req, res) => {
     `;
     const { rows } = contact_id
       ? await pool.query(`${baseQuery} AND s.contact_id = $2 ORDER BY COALESCE(s.scheduled_at, s.created_at) DESC`, [scope, contact_id])
-      : await pool.query(`${baseQuery} ORDER BY COALESCE(s.scheduled_at, s.created_at) DESC LIMIT 500`, [scope]);
+      : await pool.query(`${baseQuery} ORDER BY COALESCE(s.scheduled_at, s.created_at) DESC LIMIT 5000`, [scope]);
     res.json(rows);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to fetch send history' });
+  }
+});
+
+// One row per broadcast, totalled in the database. Grouping in the browser
+// meant a single large send used up the row limit and hid the rest.
+router.get('/batches', async (req, res) => {
+  const { user_id } = req.query;
+  const seeAll = req.isAdmin || req.canViewAllHistory === true;
+  let scope;
+  if (seeAll && user_id === 'all') scope = null;
+  else if (seeAll && user_id) scope = parseInt(user_id, 10);
+  else scope = req.userId;
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT COALESCE(s.batch_id::text, 'legacy-' || s.id::text) AS batch_id,
+              MIN(s.user_id) AS user_id,
+              MIN(m.title) AS message_title,
+              MIN(m.type) AS message_type,
+              BOOL_OR(m.image_data IS NOT NULL) AS message_has_image,
+              COUNT(*)::int AS recipients,
+              COUNT(*) FILTER (WHERE s.status = 'sent')::int AS sent,
+              COUNT(*) FILTER (WHERE s.status = 'failed'
+                               OR s.delivery_status IN ('failed', 'undelivered'))::int AS failed,
+              COUNT(*) FILTER (WHERE s.status = 'scheduled')::int AS scheduled,
+              COUNT(*) FILTER (WHERE s.status = 'canceled')::int AS canceled,
+              COUNT(DISTINCT COALESCE(s.method, 'unknown'))::int AS method_count,
+              MIN(COALESCE(s.method, 'unknown')) AS single_method,
+              COALESCE(SUM(s.cost), 0) AS total_cost,
+              COUNT(*) FILTER (WHERE s.cost IS NULL AND s.status = 'sent')::int AS pending_cost,
+              MIN(s.cost_unit) AS cost_unit,
+              MIN(s.scheduled_at) AS scheduled_at,
+              MAX(s.sent_at) AS latest_sent_at,
+              MAX(COALESCE(s.scheduled_at, s.created_at)) AS sort_time
+         FROM sends s
+         JOIN messages m ON m.id = s.message_id
+        WHERE ($1::int IS NULL OR s.user_id = $1) AND s.is_conversation_reply = FALSE
+        GROUP BY COALESCE(s.batch_id::text, 'legacy-' || s.id::text)
+        ORDER BY MAX(COALESCE(s.scheduled_at, s.created_at)) DESC
+        LIMIT 500`,
+      [scope]
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error('batch summary error:', err);
+    res.status(500).json({ error: 'Failed to load broadcasts' });
   }
 });
 

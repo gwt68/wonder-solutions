@@ -10,6 +10,25 @@ export default function Users() {
   const [showCreate, setShowCreate] = useState(false);
   const [creating, setCreating] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
+  const [expanded, setExpanded] = useState(null);
+  const [batches, setBatches] = useState([]);
+  const [loadingBatches, setLoadingBatches] = useState(false);
+
+  // One line per broadcast for a user, totalled by the server rather than
+  // by grouping recipient rows in the browser.
+  async function toggleBroadcasts(userId) {
+    if (expanded === userId) { setExpanded(null); return; }
+    setExpanded(userId);
+    setBatches([]);
+    setLoadingBatches(true);
+    try {
+      setBatches(await api.sends.batches(userId));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoadingBatches(false);
+    }
+  }
 
   const [form, setForm] = useState({
     username: '', password: '', name: '', phone: '', email: '', area_code: '',
@@ -136,26 +155,70 @@ export default function Users() {
           </thead>
           <tbody>
             {users.map((u) => (
-              <tr key={u.id}>
-                <td>{u.username}</td>
-                <td>{u.name || '—'}</td>
-                <td style={{ fontFamily: 'var(--font-mono)' }}>{u.twilio_phone_number || '—'}</td>
-                <td style={{ fontFamily: 'var(--font-mono)' }}>${parseFloat(u.total_cost || 0).toFixed(2)}</td>
-                <td>{u.is_admin ? <span className="pill signal">Admin</span> : '—'}</td>
-                <td>{new Date(u.created_at).toLocaleDateString()}</td>
-                <td>
-                  <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-                    <button className="icon-btn" onClick={() => setEditingUser(u)} aria-label="Edit user">
-                      <i className="ti ti-edit" />
-                    </button>
-                    {!u.is_admin && (
-                      <button className="icon-btn danger" onClick={() => handleDelete(u.id, u.username)} aria-label="Delete user">
-                        <i className="ti ti-trash" />
+              <React.Fragment key={u.id}>
+                <tr>
+                  <td>{u.username}</td>
+                  <td>{u.name || '-'}</td>
+                  <td style={{ fontFamily: 'var(--font-mono)' }}>{u.twilio_phone_number || '-'}</td>
+                  <td style={{ fontFamily: 'var(--font-mono)' }}>${parseFloat(u.total_cost || 0).toFixed(2)}</td>
+                  <td>{u.is_admin ? <span className="pill signal">Admin</span> : '-'}</td>
+                  <td>{new Date(u.created_at).toLocaleDateString()}</td>
+                  <td>
+                    <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
+                      <button className="icon-btn" onClick={() => toggleBroadcasts(u.id)} aria-label="Show broadcasts">
+                        <i className={expanded === u.id ? 'ti ti-chevron-up' : 'ti ti-chevron-down'} />
                       </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
+                      <button className="icon-btn" onClick={() => setEditingUser(u)} aria-label="Edit user">
+                        <i className="ti ti-edit" />
+                      </button>
+                      {!u.is_admin && (
+                        <button className="icon-btn danger" onClick={() => handleDelete(u.id, u.username)} aria-label="Delete user">
+                          <i className="ti ti-trash" />
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+                {expanded === u.id && (
+                  <tr>
+                    <td colSpan={7} style={{ padding: 12 }}>
+                      {loadingBatches ? (
+                        <p style={{ fontSize: 13, margin: 0 }}>Loading...</p>
+                      ) : !batches.length ? (
+                        <p style={{ fontSize: 13, margin: 0, color: 'var(--ink-soft)' }}>No broadcasts yet.</p>
+                      ) : (
+                        <table className="data-table" style={{ fontSize: 13, border: '1px solid var(--line)' }}>
+                          <thead>
+                            <tr>
+                              <th>Date</th>
+                              <th>Message</th>
+                              <th style={{ textAlign: 'right' }}>Recipients</th>
+                              <th style={{ textAlign: 'right' }}>Sent</th>
+                              <th style={{ textAlign: 'right' }}>Failed</th>
+                              <th style={{ textAlign: 'right' }}>Cost</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {batches.map((b) => (
+                              <tr key={b.batch_id}>
+                                <td style={{ whiteSpace: 'nowrap' }}>{new Date(b.sort_time).toLocaleDateString()}</td>
+                                <td>{b.message_title || 'Untitled message'}</td>
+                                <td style={{ textAlign: 'right' }}>{b.recipients}</td>
+                                <td style={{ textAlign: 'right' }}>{b.sent || ''}</td>
+                                <td style={{ textAlign: 'right', color: b.failed ? 'var(--danger)' : undefined }}>{b.failed || ''}</td>
+                                <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
+                                  ${parseFloat(b.total_cost || 0).toFixed(4)}
+                                  {b.pending_cost > 0 && <span title="still being priced"> *</span>}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </React.Fragment>
             ))}
           </tbody>
         </table>
