@@ -121,6 +121,7 @@ export default function Users() {
     if (!showCosts || !costsAllowed) return;
     let dropped = false;
     const range = resolveDateRange(costPreset, costFrom, costTo);
+    setError('');
     setLoadingCosts(true);
     api.users
       .costs({
@@ -146,6 +147,7 @@ export default function Users() {
     if (!drilling) { setDetailRows(null); return; }
     let dropped = false;
     const range = resolveDateRange(costPreset, costFrom, costTo);
+    setError('');
     setLoadingDetail(true);
     api.users
       .costDetail({
