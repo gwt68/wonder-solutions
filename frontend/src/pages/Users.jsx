@@ -703,4 +703,14 @@ function EditUserModal({ user, onClose, onSaved }) {
               <p style={{ fontSize: 12, color: 'var(--ink-faint)', marginTop: 6 }}>
                 This user is an admin, so they can do everything regardless of what is ticked here.
               </p>
-           
+            )}
+          </div>
+          <div className="modal-actions">
+            <button type="button" className="btn secondary" onClick={onClose}>Cancel</button>
+            <button type="submit" className="btn" disabled={saving}>{saving ? 'Saving...' : 'Save changes'}</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
