@@ -157,7 +157,13 @@ export default function Users() {
         kind: drillKind,
       })
       .then((d) => { if (!dropped) setDetailRows(d); })
-      .catch((err) => { if (!dropped) setError(err.message); })
+      .catch((err) => {
+        if (dropped) return;
+        // Drop whatever was showing: leaving it up labels one slice's rows
+        // with another slice's heading.
+        setDetailRows([]);
+        setError(err.message);
+      })
       .finally(() => { if (!dropped) setLoadingDetail(false); });
     return () => { dropped = true; };
   }, [drilling, drillKind, costPreset, costFrom, costTo, costUser]);

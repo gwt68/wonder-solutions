@@ -166,6 +166,8 @@ router.get('/costs/detail', async (req, res) => {
     kind && kind !== 'all' ? kind : null,
   ];
 
+  const started = Date.now();
+  console.log('cost detail: asked for', JSON.stringify({ user_id: params[0], kind: params[3], from: params[1], to: params[2] }));
   try {
     const { rows } = await pool.query(
       `WITH send_items AS (
@@ -212,9 +214,10 @@ router.get('/costs/detail', async (req, res) => {
         LIMIT 300`,
       params
     );
+    console.log(`cost detail: ${rows.length} row(s) in ${Date.now() - started}ms`);
     res.json(rows);
   } catch (err) {
-    console.error('cost detail error:', err);
+    console.error('cost detail error after', Date.now() - started, 'ms:', err);
     res.status(500).json({ error: 'Failed to load the breakdown' });
   }
 });
