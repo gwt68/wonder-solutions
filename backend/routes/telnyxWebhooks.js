@@ -15,12 +15,65 @@
  * ================================================================== */
 
 const express = require('express');
+const crypto = require('crypto');
 const router = express.Router();
 const pool = require('../db/pool');
 const voiceRouter = require('./voice');
 const telnyx = require('../lib/telnyx');
 
 // Telnyx status -> the vocabulary the rest of the app already uses.
+/* Telnyx signs every webhook with an Ed25519 signature over
+ * "<timestamp>|<raw body>". Checking it is what stops anyone who happens to
+ * know these URLs from posting fake delivery receipts or fake inbound
+ * messages. The public key comes from the Telnyx portal.
+ *
+ * With TELNYX_PUBLIC_KEY unset the check is skipped, so deploying this
+ * changes nothing until the key is actually configured. */
+function verifyTelnyxSignature(req, res, next) {
+  const publicKey = (process.env.TELNYX_PUBLIC_KEY || '').trim();
+  if (!publicKey) return next();
+
+  const signature = req.get('telnyx-signature-ed25519');
+  const timestamp = req.get('telnyx-timestamp');
+  if (!signature || !timestamp) {
+    console.warn('Telnyx webhook rejected: not signed');
+    return res.status(401).send('unsigned');
+  }
+
+  // Refuse anything more than five minutes old, so a copy of a real request
+  // cannot be captured and replayed later.
+  const age = Math.abs(Date.now() / 1000 - parseInt(timestamp, 10));
+  if (!Number.isFinite(age) || age > 300) {
+    console.warn('Telnyx webhook rejected: timestamp too old');
+    return res.status(401).send('stale');
+  }
+
+  try {
+    const body = req.rawBody || Buffer.from('');
+    const signed = Buffer.concat([Buffer.from(`${timestamp}|`), body]);
+    const key = crypto.createPublicKey({
+      // Node wants a wrapped key; this is the standard DER header for Ed25519.
+      key: Buffer.concat([
+        Buffer.from('302a300506032b6570032100', 'hex'),
+        Buffer.from(publicKey, 'base64'),
+      ]),
+      format: 'der',
+      type: 'spki',
+    });
+    if (!crypto.verify(null, signed, key, Buffer.from(signature, 'base64'))) {
+      console.warn('Telnyx webhook rejected: signature did not match');
+      return res.status(401).send('bad signature');
+    }
+  } catch (err) {
+    console.error('Telnyx signature check failed:', err);
+    return res.status(401).send('bad signature');
+  }
+
+  return next();
+}
+
+router.use(verifyTelnyxSignature);
+
 const STATUS = {
   queued: 'sent',
   sending: 'sent',

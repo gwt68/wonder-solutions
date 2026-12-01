@@ -17,8 +17,12 @@ const signupRoutes = require('./routes/signup');
 
 const app = express();
 app.use(cors());
-app.use(express.urlencoded({ extended: false })); // Twilio posts form-encoded data
-app.use(express.json({ limit: '25mb' }));
+// Keep the untouched bytes of each request. Telnyx signs the exact body it
+// sent, so a signature can only be checked against the raw text, not against
+// the object the parser produces from it.
+const keepRawBody = (req, res, buf) => { req.rawBody = buf; };
+app.use(express.urlencoded({ extended: false, verify: keepRawBody })); // Twilio posts form-encoded data
+app.use(express.json({ limit: '25mb', verify: keepRawBody }));
 
 app.use('/voice', voiceRoutes);
 app.use('/api/auth', authRoutes);
