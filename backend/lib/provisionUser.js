@@ -17,6 +17,25 @@ function twilioClient() {
 }
 
 async function createUserWithNumber({ username, password, name, phone, email, area_code }) {
+  const wanted = (username || '').trim();
+  if (!wanted) {
+    const e = new Error('A username is required');
+    e.status = 400;
+    throw e;
+  }
+
+  // Check the name is free BEFORE buying anything. A number bought for a
+  // signup that then fails is still billed every month, and nobody owns it.
+  const { rows: taken } = await pool.query(
+    'SELECT 1 FROM users WHERE LOWER(username) = LOWER($1)',
+    [wanted]
+  );
+  if (taken.length) {
+    const e = new Error('That username is already taken');
+    e.status = 409;
+    throw e;
+  }
+
   const client = twilioClient();
   const available = await client.availablePhoneNumbers('US').local.list({ areaCode: area_code, limit: 1 });
   if (!available.length) {
@@ -43,14 +62,29 @@ async function createUserWithNumber({ username, password, name, phone, email, ar
     }
   }
 
-  const hash = await bcrypt.hash(password, 10);
-  const { rows } = await pool.query(
-    `INSERT INTO users (username, password_hash, name, phone, email, twilio_phone_number, twilio_phone_sid)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
-     RETURNING id, username, name, phone, email, twilio_phone_number, is_admin, created_at`,
-    [username.trim(), hash, name || null, phone || null, email || null, purchased.phoneNumber, purchased.sid]
-  );
-  return rows[0];
+  try {
+    const hash = await bcrypt.hash(password, 10);
+    const { rows } = await pool.query(
+      `INSERT INTO users (username, password_hash, name, phone, email, twilio_phone_number, twilio_phone_sid)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, username, name, phone, email, twilio_phone_number, is_admin, created_at`,
+      [wanted, hash, name || null, phone || null, email || null, purchased.phoneNumber, purchased.sid]
+    );
+    return rows[0];
+  } catch (err) {
+    // Two people can still race past the check above. Give the number back
+    // rather than paying for one that belongs to nobody.
+    try {
+      await client.incomingPhoneNumbers(purchased.sid).remove();
+      console.error('Released', purchased.phoneNumber, 'after a failed signup');
+    } catch (releaseErr) {
+      console.error(
+        'COULD NOT RELEASE', purchased.phoneNumber,
+        '- release it by hand in the Twilio console:', releaseErr.message
+      );
+    }
+    throw err;
+  }
 }
 
 module.exports = { createUserWithNumber };

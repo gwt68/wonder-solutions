@@ -164,7 +164,7 @@ router.post('/invite/:token', async (req, res) => {
     });
 
     await pool.query('UPDATE user_invites SET created_user_id = $1 WHERE id = $2', [user.id, invite.id]);
-    res.status(201).json({ ok: true, username: user.username, phone: user.phone });
+    res.status(201).json({ ok: true, username: user.username, phone: user.twilio_phone_number });
   } catch (err) {
     // Hand the link back so they can retry with a different username.
     if (invite) {
@@ -176,7 +176,7 @@ router.post('/invite/:token', async (req, res) => {
       return res.status(409).json({ error: 'That username is already taken. Pick another one.' });
     }
     console.error('invite signup failed:', err);
-    res.status(500).json({ error: err.message || 'Could not finish setting up the account.' });
+    res.status(err.status || 500).json({ error: err.message || 'Could not finish setting up the account.' });
   }
 });
 
