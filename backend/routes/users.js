@@ -97,7 +97,7 @@ const COST_ITEMS = `
      WHERE s.status = 'sent'
     UNION ALL
     SELECT ci.user_id,
-           CASE WHEN ci.conference_id IS NOT NULL THEN 'conference' ELSE 'called_in' END AS kind,
+           CASE WHEN ci.conference_id IS NOT NULL THEN 'bridge' ELSE 'called_in' END AS kind,
            ABS(ci.cost) AS cost,
            ci.started_at AS at
       FROM call_ins ci
@@ -188,7 +188,7 @@ router.get('/costs/detail', async (req, res) => {
        call_items AS (
          SELECT 'callin-' || ci.id::text AS ref,
                 ci.user_id,
-                CASE WHEN ci.conference_id IS NOT NULL THEN 'conference' ELSE 'called_in' END AS kind,
+                CASE WHEN ci.conference_id IS NOT NULL THEN 'bridge' ELSE 'called_in' END AS kind,
                 ABS(ci.cost) AS cost,
                 ci.started_at AS at,
                 ci.from_phone_number AS label

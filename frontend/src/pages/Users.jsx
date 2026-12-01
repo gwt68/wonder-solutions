@@ -17,6 +17,7 @@ export default function Users() {
   const [drillKind, setDrillKind] = useState(null);
   const [detailRows, setDetailRows] = useState(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailFailed, setDetailFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -148,6 +149,7 @@ export default function Users() {
     let dropped = false;
     const range = resolveDateRange(costPreset, costFrom, costTo);
     setError('');
+    setDetailFailed(false);
     setLoadingDetail(true);
     api.users
       .costDetail({
@@ -162,6 +164,7 @@ export default function Users() {
         // Drop whatever was showing: leaving it up labels one slice's rows
         // with another slice's heading.
         setDetailRows([]);
+        setDetailFailed(true);
         setError(err.message);
       })
       .finally(() => { if (!dropped) setLoadingDetail(false); });
@@ -173,7 +176,7 @@ export default function Users() {
     mms: 'Pictures and voice notes (MMS)',
     call: 'Phone calls',
     called_in: 'People calling in',
-    conference: 'Conference calls',
+    bridge: 'Conference calls',
     other: 'Other',
   };
 
@@ -403,6 +406,10 @@ export default function Users() {
 
                   {loadingDetail ? (
                     <p style={{ color: 'var(--ink-soft)', margin: 0 }}>Loading…</p>
+                  ) : detailFailed ? (
+                    <p style={{ color: 'var(--danger)', margin: 0 }}>
+                      This breakdown didn't load. The others on this page may still work.
+                    </p>
                   ) : !detailRows || detailRows.length === 0 ? (
                     <p style={{ color: 'var(--ink-soft)', margin: 0 }}>Nothing in this period</p>
                   ) : (
@@ -696,14 +703,4 @@ function EditUserModal({ user, onClose, onSaved }) {
               <p style={{ fontSize: 12, color: 'var(--ink-faint)', marginTop: 6 }}>
                 This user is an admin, so they can do everything regardless of what is ticked here.
               </p>
-            )}
-          </div>
-          <div className="modal-actions">
-            <button type="button" className="btn secondary" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn" disabled={saving}>{saving ? 'Saving...' : 'Save changes'}</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
+           
