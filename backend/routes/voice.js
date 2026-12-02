@@ -2987,6 +2987,103 @@ async function executeSmsSend(session, userId, fromPhone, scheduledAt) {
   }
 }
 
+/* ------------------------------------------------------------------
+ * Inbound attachments
+ * ------------------------------------------------------------------
+ * A voice note or photo arrives with an empty Body, and every text path
+ * in /sms-incoming is gated on there being text, so until now an
+ * attachment was dropped without trace - no row, no audio, nothing.
+ *
+ * Whatever arrives is now stored the way an upload is, so it shows up in
+ * the app with a play button and can be sent straight back out. From a
+ * trusted number it becomes a reusable message and we reply with its ID;
+ * from anyone else it is filed as a reply on their conversation.
+ * ------------------------------------------------------------------ */
+
+function inboundMedia(body) {
+  const count = parseInt(body.NumMedia || '0', 10);
+  const items = [];
+  for (let i = 0; i < count; i += 1) {
+    const url = body[`MediaUrl${i}`];
+    if (url) items.push({ url, type: body[`MediaContentType${i}`] || '' });
+  }
+  return items;
+}
+
+async function downloadInboundMedia(url) {
+  const headers = {};
+  // Twilio keeps media behind account auth; Telnyx serves its own openly.
+  if (/\.twilio\.com\//i.test(url)) {
+    const sid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
+    const token = (process.env.TWILIO_AUTH_TOKEN || '').trim();
+    if (sid && token) {
+      headers.Authorization = 'Basic ' + Buffer.from(`${sid}:${token}`).toString('base64');
+    }
+  }
+  const res = await fetch(url, { headers, redirect: 'follow' });
+  if (!res.ok) {
+    console.error('inbound media fetch failed:', res.status, url);
+    return null;
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+async function saveInboundMedia({ user, from, body, media }) {
+  // Audio first: a voice note with a photo attached is still a voice note.
+  const pick = media.find((m) => (m.type || '').startsWith('audio/'))
+            || media.find((m) => (m.type || '').startsWith('image/'))
+            || media[0];
+  if (!pick || !pick.url) return null;
+
+  const buffer = await downloadInboundMedia(pick.url);
+  if (!buffer || !buffer.length) return null;
+
+  const isAudio = (pick.type || '').startsWith('audio/');
+
+  const { rows: trustedRows } = await pool.query(
+    'SELECT 1 FROM trusted_phones WHERE user_id = $1 AND phone_number = $2', [user.id, from]
+  );
+  const isTrusted = trustedRows.length > 0;
+
+  const { rows: contactRows } = await pool.query(
+    `SELECT id FROM contacts WHERE user_id = $2
+       AND regexp_replace(phone_number, '\\D', '', 'g') LIKE '%' || right(regexp_replace($1, '\\D', '', 'g'), 10)`,
+    [from, user.id]
+  );
+  const contactId = contactRows[0]?.id || null;
+
+  const caption = (body || '').trim() || null;
+  const title = isTrusted
+    ? (isAudio ? 'Recorded by text' : 'Sent in by text')
+    : 'Reply';
+
+  const columns = isAudio ? 'audio_data, audio_mime_type' : 'image_data, image_mime_type';
+  const { rows } = await pool.query(
+    `INSERT INTO messages
+       (title, type, text_content, ${columns}, user_id, is_reply, from_phone_number, reply_contact_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     RETURNING id`,
+    [
+      title,
+      isAudio ? 'voice_note' : 'image',
+      caption,
+      buffer,
+      pick.type || (isAudio ? 'audio/mpeg' : 'image/jpeg'),
+      user.id,
+      !isTrusted,
+      from,
+      contactId,
+    ]
+  );
+
+  const messageId = rows[0].id;
+  // Build the compressed copy now, so it is ready if this gets broadcast.
+  if (isAudio) generateForMessage(messageId).catch(() => {});
+
+  console.log(`inbound media saved as message ${messageId} (${buffer.length} bytes, ${pick.type || 'unknown type'})`);
+  return { id: messageId, trusted: isTrusted, isAudio };
+}
+
 router.post('/sms-incoming', async (req, res) => {
   const to = req.body.To;
   const from = req.body.From;
@@ -3015,6 +3112,21 @@ router.post('/sms-incoming', async (req, res) => {
         [user.id, from]
       ).catch((e) => console.error('could not flag opt-out:', e.message));
       console.log('opt-out flagged for', from);
+      return res.type('text/xml').send(twiml.toString());
+    }
+
+    // Attachments are handled before the text paths below, all of which
+    // require a body an attachment does not have.
+    const media = inboundMedia(req.body);
+    if (user && media.length) {
+      try {
+        const saved = await saveInboundMedia({ user, from, body, media });
+        if (saved && saved.trusted) {
+          twiml.message(`Saved to Wonder Solutions as message ${saved.id}.`);
+        }
+      } catch (err) {
+        console.error('inbound media save failed:', err);
+      }
       return res.type('text/xml').send(twiml.toString());
     }
 
