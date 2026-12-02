@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const router = express.Router();
 const twilio = require('twilio');
 const pool = require('../db/pool');
+const { generateForMessage } = require('../lib/mmsMedia');
 const { toGsmSafe } = require('../lib/smstext');
 const { requireAuth, requireFullAccount, requirePerm } = require('./auth');
 
@@ -26,6 +27,23 @@ function twilioClient() {
   return twilio(sid, token);
 }
 
+// Picture messages carry the compressed copy built by lib/mmsMedia.js,
+// never the recording itself: carriers refuse audio much over 300 KB,
+// and neither provider shrinks it for us.
+function mmsMediaUrl(messageId) {
+  const base = (process.env.BASE_URL || '').replace(/\/$/, '');
+  return `${base}/api/messages/${messageId}/mms`;
+}
+function mmsMediaFor(message, hasImage) {
+  if (hasImage) return { url: imageProxyUrl(message.id) };
+  if (message.mms_media_state === 'ready') return { url: mmsMediaUrl(message.id) };
+  if (message.mms_media_state === 'too_long') {
+    return { error: 'This recording is too long to send as a picture message. Send it as a phone call instead, or record a shorter one.' };
+  }
+  // Nothing was prepared - an older message, or the encoder failed. The
+  // raw recording is all we have, and the carrier may refuse it.
+  return { url: audioProxyUrl(message.id) };
+}
 function audioProxyUrl(messageId) {
   const base = (process.env.BASE_URL || '').replace(/\/$/, '');
   return `${base}/api/messages/${messageId}/audio`;
@@ -71,11 +89,13 @@ async function sendViaTelnyx(contact, message, method, fromNumber) {
       if (!hasImage && !hasAudio) {
         return { status: 'failed', error_message: 'This message has no audio or picture to send as an MMS' };
       }
+      const tooLong = mmsMediaFor(message, hasImage).error;
+      if (tooLong) return { status: 'failed', error_message: tooLong };
       const id = await telnyx.sendMms({
         to: contact.phone_number,
         from: fromNumber,
         text: message.text_content ? toGsmSafe(message.text_content) : null,
-        mediaUrl: hasImage ? imageProxyUrl(message.id) : audioProxyUrl(message.id),
+        mediaUrl: mmsMediaFor(message, hasImage).url,
         statusCallback: webhookUrl('telnyx-status')
       });
       return { status: 'sent', twilio_sid: id };
@@ -121,8 +141,9 @@ async function sendViaTwilio(contact, message, method, fromNumber) {
 
     if (method === 'voice_note') {
       if (!hasImage && !hasAudio) return { status: 'failed', error_message: 'This message has no audio or picture to send as an MMS' };
-      const mediaUrl = hasImage ? imageProxyUrl(message.id) : audioProxyUrl(message.id);
-      const params = { to: contact.phone_number, from: fromNumber, mediaUrl: [mediaUrl], statusCallback: webhookUrl('sms-status') };
+      const media = mmsMediaFor(message, hasImage);
+      if (media.error) return { status: 'failed', error_message: media.error };
+      const params = { to: contact.phone_number, from: fromNumber, mediaUrl: [media.url], statusCallback: webhookUrl('sms-status') };
       if (process.env.TWILIO_MESSAGING_SERVICE_SID) params.messagingServiceSid = process.env.TWILIO_MESSAGING_SERVICE_SID;
       if (message.text_content) params.body = toGsmSafe(message.text_content);
       const result = await client.messages.create(params);
@@ -167,6 +188,17 @@ async function createSendBatch({ message_id, recipients, scheduled_at, userId, i
     [message_id]
   );
   message.has_uploaded_audio = mediaCheck[0]?.has_audio || false;
+  // Older recordings predate the companion file, so build it once here
+  // rather than once per recipient, then re-read what it decided.
+  if ((message.has_uploaded_audio || message.audio_url) && !mediaCheck[0]?.has_image
+      && !message.mms_media_state) {
+    await generateForMessage(message.id);
+    const { rows: mmsState } = await pool.query(
+      'SELECT mms_media_state, mms_media_bytes FROM messages WHERE id = $1', [message.id]
+    );
+    message.mms_media_state = mmsState[0]?.mms_media_state || null;
+    message.mms_media_bytes = mmsState[0]?.mms_media_bytes || null;
+  }
   message.has_image = mediaCheck[0]?.has_image || false;
 
   const { rows: permRows } = await pool.query(
@@ -424,6 +456,17 @@ router.post('/:id/retry', requirePerm('can_retry_failed'), async (req, res) => {
       [row.msg_id]
     );
     message.has_uploaded_audio = mediaCheck[0]?.has_audio || false;
+    // Older recordings predate the companion file, so build it once here
+    // rather than once per recipient, then re-read what it decided.
+    if ((message.has_uploaded_audio || message.audio_url) && !mediaCheck[0]?.has_image
+        && !message.mms_media_state) {
+      await generateForMessage(message.id);
+      const { rows: mmsState } = await pool.query(
+        'SELECT mms_media_state, mms_media_bytes FROM messages WHERE id = $1', [message.id]
+      );
+      message.mms_media_state = mmsState[0]?.mms_media_state || null;
+      message.mms_media_bytes = mmsState[0]?.mms_media_bytes || null;
+    }
     message.has_image = mediaCheck[0]?.has_image || false;
 
     const contact = { id: row.contact_id, phone_number: row.phone_number, preferred_method: row.preferred_method };

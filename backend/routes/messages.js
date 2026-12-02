@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const multer = require('multer');
 const pool = require('../db/pool');
+const { generateForMessage } = require('../lib/mmsMedia');
 const { requireAuth } = require('./auth');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024 } });
@@ -175,6 +176,9 @@ router.post('/upload', requireAuth, upload.single('audio'), rejectUnplayableAudi
       [title, req.file.buffer, req.file.mimetype, req.userId]
     );
     res.status(201).json(rows[0]);
+    // Build the picture-message copy in the background: the upload has
+    // already been answered, and a failure here must not lose the audio.
+    generateForMessage(rows[0].id).catch(() => {});
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to save uploaded audio' });
@@ -297,6 +301,23 @@ router.get('/:id/audio', async (req, res) => {
 // sitting through the whole thing. Twilio records 8 kHz mono MP3 at roughly
 // 4 KB a second, so cutting by byte count lands close enough to five seconds.
 const PREVIEW_BYTES = 5 * 4000;
+
+// The compressed copy that goes out over MMS, built when the recording
+// is saved. Twilio and Telnyx fetch this URL directly, so it stays
+// public like the other media routes.
+router.get('/:id/mms', async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      'SELECT mms_media, mms_media_mime FROM messages WHERE id = $1', [req.params.id]
+    );
+    if (!rows.length || !rows[0].mms_media) return res.status(404).end();
+    res.set('Content-Type', rows[0].mms_media_mime || 'audio/mpeg');
+    return res.send(rows[0].mms_media);
+  } catch (err) {
+    console.error('mms media fetch failed:', err);
+    res.status(500).end();
+  }
+});
 
 router.get('/:id/audio/preview', async (req, res) => {
   try {

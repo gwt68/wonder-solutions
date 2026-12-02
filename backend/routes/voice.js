@@ -3,6 +3,7 @@ const router = express.Router();
 const twilio = require('twilio');
 const { DateTime } = require('luxon');
 const pool = require('../db/pool');
+const { generateForMessage } = require('../lib/mmsMedia');
 const { createSendBatch } = require('./sends');
 const { handleGroupPost, lookupGroupNumber } = require('./groupChat');
 
@@ -846,6 +847,9 @@ case 'history_menu': {
           `INSERT INTO messages (title, type, audio_url, user_id) VALUES ($1, 'voice_note', $2, $3) RETURNING id`,
           [`Recorded by phone`, session.data.pending_recording_url, userId]
         );
+        // Prepare the picture-message copy while the caller carries on,
+        // so it is ready by the time they pick who to send it to.
+        generateForMessage(rows[0].id).catch(() => {});
         if (session.data.for_broadcast) {
           await updateSession(callSid, 'broadcast_target_select', {
             broadcast_message_id: rows[0].id,
