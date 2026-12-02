@@ -195,20 +195,32 @@ function AudioSourcePicker({ onFileChosen, onExistingChosen, existingId }) {
         ) : library.length === 0 ? (
           <p style={{ fontSize: 13, color: 'var(--ink-soft)' }}>{t('send_no_saved_recordings')}</p>
         ) : (
-          <select
-            value={existingId || ''}
-            onChange={(e) => {
-              const found = library.find((m) => String(m.id) === e.target.value);
-              onExistingChosen(found || null);
-            }}
-          >
-            <option value="">{t('send_choose_saved_recording')}</option>
-            {library.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.title || t('label_untitled')} — {new Date(m.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })} (ID {m.id})
-              </option>
-            ))}
-          </select>
+          <>
+            <select
+              value={existingId || ''}
+              onChange={(e) => {
+                const found = library.find((m) => String(m.id) === e.target.value);
+                onExistingChosen(found || null);
+              }}
+            >
+              <option value="">{t('send_choose_saved_recording')}</option>
+              {library.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.title || t('label_untitled')} — {new Date(m.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })} (ID {m.id})
+                </option>
+              ))}
+            </select>
+            {existingId && (
+              /* Hear it before committing to it: picking the wrong recording
+                 is only obvious once it has gone out. */
+              <audio
+                controls
+                key={existingId}
+                src={audioUrl(existingId)}
+                style={{ width: '100%', marginTop: 10 }}
+              />
+            )}
+          </>
         )
       )}
 
