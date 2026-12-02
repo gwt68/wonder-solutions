@@ -108,6 +108,11 @@ async function notifyOwner(userId, body) {
 // Which menu "go back" returns to from each step.
 const PARENT_STEP = {
   settings_menu: 'main_menu',
+  saved_entry: 'broadcast_source',
+  broadcast_message_by_id: 'saved_entry',
+  broadcast_message_confirm: 'saved_entry',
+  broadcast_message_select: 'saved_entry',
+  broadcast_message_delete_confirm: 'saved_entry',
   trusted_menu: 'settings_menu',
   trusted_add_entry: 'trusted_menu',
   trusted_add_confirm: 'trusted_menu',
@@ -160,6 +165,12 @@ async function showMenu(step, twiml, callSid, userId) {
   else if (step === 'broadcast_method_select') broadcastMethodPrompt(twiml);
   else if (step === 'broadcast_when_select') broadcastWhenPrompt(twiml);
   else if (step === 'schedule_day') scheduleDayPrompt(twiml);
+  else if (step === 'saved_entry') {
+    const { rows } = await pool.query(
+      'SELECT COUNT(*) AS total FROM messages WHERE user_id = $1 AND is_variant = FALSE', [userId]
+    );
+    savedEntryPrompt(twiml, parseInt(rows[0].total, 10));
+  }
   else mainMenu(twiml);
 }
 
@@ -175,7 +186,7 @@ function gatherDigits(twiml, action, prompt, opts = {}) {
     numDigits: opts.numDigits, finishOnKey: opts.finishOnKey ?? '#',
     action, method: 'POST', timeout: opts.timeout ?? 8,
   }));
-  const nav = opts.noNav ? '' : ' To go back, press 9. For the main menu, press star.';
+  const nav = opts.noNav ? '' : ' To go back, press star.';
   gather.say(`${prompt}${nav}`, SAY_OPTS);
   twiml.redirect(action.replace('/handle', '/repeat'));
   return twiml;
@@ -339,12 +350,10 @@ router.post('/handle', async (req, res) => {
   const userId = session.user_id;
 
   if (!NO_NAV_STEPS.has(session.step)) {
+    // Star steps back one level, the way most hotlines work. 9 is left
+    // alone so list menus can use it for the previous item, and pressing
+    // star repeatedly is how you reach the main menu.
     if (digits === '*') {
-      await updateSession(callSid, 'main_menu');
-      mainMenu(twiml);
-      return res.type('text/xml').send(twiml.toString());
-    }
-    if (digits === '9') {
       const parent = PARENT_STEP[session.step] || 'main_menu';
       await showMenu(parent, twiml, callSid, userId);
       return res.type('text/xml').send(twiml.toString());
@@ -995,6 +1004,8 @@ case 'history_menu': {
     case 'contact_group_list': {
       const groupRows = session.data.group_page || [];
       if (digits === '9') { await updateSession(callSid, 'contact_group_new_record'); newGroupRecordPrompt(twiml); }
+      // Unreachable: 0 is the system-wide repeat key. This menu needs a
+      // different key for skipping before it can be offered again.
       else if (digits === '0') { await saveContact(callSid, twiml, null, userId); }
       else {
         const idx = parseInt(digits, 10) - 1;
@@ -1041,19 +1052,39 @@ case 'history_menu': {
           break;
         }
         const { rows: countRows } = await pool.query(
-          'SELECT COUNT(*) AS total FROM messages WHERE user_id = $1', [userId]
+          'SELECT COUNT(*) AS total FROM messages WHERE user_id = $1 AND is_variant = FALSE', [userId]
         );
         const totalSaved = parseInt(countRows[0].total, 10);
-        if (totalSaved > rows.length) {
-          say(twiml, `You've got ${totalSaved} saved. Here are the ${rows.length} most recent — ` +
-            `press 5 any time to type an I D instead.`);
-        }
-        await updateSession(callSid, 'broadcast_message_select', {
+        await updateSession(callSid, 'saved_entry', {
           broadcast_messages: rows, browse_index: 0, total_saved: totalSaved,
         });
-        broadcastMessageBrowse(twiml, rows, 0);
+        savedEntryPrompt(twiml, totalSaved);
       } else {
         broadcastSourcePrompt(twiml, true);
+      }
+      break;
+    }
+
+    case 'saved_entry': {
+      const saved = session.data.broadcast_messages || [];
+      if (digits === '1') {
+        await updateSession(callSid, 'broadcast_message_by_id');
+        messageIdPrompt(twiml);
+      } else if (digits === '2') {
+        if (!saved.length) {
+          say(twiml, "You haven't got any saved messages yet.");
+          await updateSession(callSid, 'main_menu');
+          mainMenu(twiml);
+          break;
+        }
+        // Said once, not before every message.
+        say(twiml, `Playing your saved messages, newest first. While a message is playing ` +
+          `you can press 1 to use it, 2 to hear it again, pound for the next one, ` +
+          `9 for the previous one, or 7 to delete it.`);
+        await updateSession(callSid, 'broadcast_message_select', { browse_index: 0 });
+        browsePlay(twiml, saved[0]);
+      } else {
+        savedEntryPrompt(twiml, session.data.total_saved || saved.length, true);
       }
       break;
     }
@@ -1061,36 +1092,61 @@ case 'history_menu': {
     case 'broadcast_message_select': {
       const messages = session.data.broadcast_messages || [];
       let i = session.data.browse_index || 0;
+      const current = messages[i];
 
-            if (digits === '1') {
-        const m = messages[i];
-        if (m.audio_url || m.has_audio) twiml.play(`${BASE_URL}/api/messages/${m.id}/audio`);
-        else if (m.text_content) say(twiml, m.text_content);
-                else say(twiml, "There's nothing saved on that one.");
-        gatherDigits(twiml, `${BASE_URL}/voice/handle`,
-          'To use this one, press 2. For the next one, press 3. For the previous one, press 4.',
-          { numDigits: 1 });
-      } else if (digits === '5') {
-        await updateSession(callSid, 'broadcast_message_by_id');
-        messageIdPrompt(twiml);
-      } else if (digits === '2') {
-        const m = messages[i];
-                await updateSession(callSid, 'broadcast_target_select', {
-          broadcast_message_id: m.id,
-          broadcast_message_title: m.title,
-          broadcast_message_has_audio: !!(m.audio_url || m.has_audio),
+      if (digits === '1') {
+        await updateSession(callSid, 'broadcast_target_select', {
+          broadcast_message_id: current.id,
+          broadcast_message_title: current.title,
+          broadcast_message_has_audio: !!(current.audio_url || current.has_audio),
         });
         broadcastTargetPrompt(twiml);
-      } else if (digits === '3') {
+      } else if (digits === '2') {
+        browsePlay(twiml, current);
+      } else if (digits === '#') {
         i = (i + 1) % messages.length;
         await updateSession(callSid, 'broadcast_message_select', { browse_index: i });
-        broadcastMessageBrowse(twiml, messages, i);
-      } else if (digits === '4') {
+        browsePlay(twiml, messages[i]);
+      } else if (digits === '9') {
         i = (i - 1 + messages.length) % messages.length;
         await updateSession(callSid, 'broadcast_message_select', { browse_index: i });
-        broadcastMessageBrowse(twiml, messages, i);
+        browsePlay(twiml, messages[i]);
+      } else if (digits === '7') {
+        // One misdial should not destroy a recording, so ask once.
+        await updateSession(callSid, 'broadcast_message_delete_confirm', { browse_index: i });
+        deleteConfirmPrompt(twiml, current);
       } else {
-        broadcastMessageBrowse(twiml, messages, i, true);
+        browsePlay(twiml, current, true);
+      }
+      break;
+    }
+
+    case 'broadcast_message_delete_confirm': {
+      const messages = session.data.broadcast_messages || [];
+      const i = session.data.browse_index || 0;
+      const doomed = messages[i];
+
+      if (digits === '7' && doomed) {
+        await pool.query('DELETE FROM messages WHERE id = $1 AND user_id = $2', [doomed.id, userId]);
+        const left = messages.filter((m) => m.id !== doomed.id);
+        say(twiml, `Message ${spokenDigits(doomed.id).split(' ').join(', ')} deleted.`);
+
+        if (!left.length) {
+          say(twiml, 'That was your last saved message.');
+          await updateSession(callSid, 'main_menu');
+          mainMenu(twiml);
+          break;
+        }
+        const next = Math.min(i, left.length - 1);
+        await updateSession(callSid, 'broadcast_message_select', {
+          broadcast_messages: left, browse_index: next,
+          total_saved: Math.max((session.data.total_saved || left.length) - 1, left.length),
+        });
+        browsePlay(twiml, left[next]);
+      } else {
+        say(twiml, 'Kept.');
+        await updateSession(callSid, 'broadcast_message_select', { browse_index: i });
+        browsePlay(twiml, messages[i]);
       }
       break;
     }
@@ -1107,7 +1163,7 @@ case 'history_menu': {
       await updateSession(callSid, 'broadcast_message_confirm', { picked_message: m });
       gatherDigits(twiml, `${BASE_URL}/voice/handle`,
         `That's "${m.title || 'Untitled'}", ${(m.audio_url || m.has_audio) ? 'a recording' : 'a text'}. ` +
-        `To hear it, press 1. To go with it, press 2. To enter a different I D, press 3.`,
+        `To hear a preview, press 1. To use it, press 2. To enter a different I D, press 3.`,
         { numDigits: 1 });
       break;
     }
@@ -1115,11 +1171,14 @@ case 'history_menu': {
     case 'broadcast_message_confirm': {
       const m = session.data.picked_message;
       if (digits === '1') {
-        if (m.audio_url || m.has_audio) twiml.play(`${BASE_URL}/api/messages/${m.id}/audio`);
+        // The opening seconds are enough to recognise it; no need to sit
+        // through a four minute recording to check you typed the right I D.
+        if (m.audio_url || m.has_audio) twiml.play(`${BASE_URL}/api/messages/${m.id}/audio/preview`);
         else if (m.text_content) say(twiml, m.text_content);
         else say(twiml, "There's nothing saved on that one.");
         gatherDigits(twiml, `${BASE_URL}/voice/handle`,
-          'To go with it, press 2. To enter a different I D, press 3.', { numDigits: 1 });
+          'To use it, press 2. To hear the preview again, press 1. To enter a different I D, press 3.',
+          { numDigits: 1 });
       } else if (digits === '2') {
         await updateSession(callSid, 'broadcast_target_select', {
           broadcast_message_id: m.id,
@@ -1617,7 +1676,7 @@ function groupList(twiml, groups, retry = false) {
   const prefix = retry ? "Sorry, I didn't get that. " : '';
   const names = groups.map((g, i) => `Group ${i + 1} is ${g.name}.`).join(' ');
   const namesPart = groups.length ? names + ' ' : 'You have no groups yet. ';
-  gatherDigits(twiml, `${BASE_URL}/voice/handle`, `${prefix}${namesPart}Press the group number, or press 9 to create a new group, or press 0 to skip.`);
+  gatherDigits(twiml, `${BASE_URL}/voice/handle`, `${prefix}${namesPart}Press the group number, or press 9 to create a new group.`);
 }
 
 function newGroupRecordPrompt(twiml) {
@@ -1762,19 +1821,35 @@ async function startBroadcastMessageSelect(callSid, twiml, types, userId) {
   broadcastMessageList(twiml, rows);
 }
 
-function broadcastMessageBrowse(twiml, messages, index, retry = false) {
-  const prefix = retry ? "Hmm, that's not one of the options. " : '';
-  const m = messages[index];
-  const canPlay = !!(m.audio_url || m.has_audio);
-  const kind = canPlay ? 'a recording' : 'a text';
+function savedEntryPrompt(twiml, total, retry = false) {
+  const prefix = retry ? "Sorry, that's not one of the options. " : '';
   gatherDigits(twiml, `${BASE_URL}/voice/handle`,
-        `${prefix}Number ${index + 1} of ${messages.length} most recent. ` +
-        `I D. ${spokenDigits(m.id).split(' ').join(', ')}. ` +
-    `${m.title || 'Untitled'}. This one's ${kind}. ` +
-    `${canPlay ? 'To hear it, press 1. ' : 'To hear it read out, press 1. '}` +
-    `To go with this one, press 2. For the next one, press 3. For the previous one, press 4. ` +
-    `To type an I D instead, press 5.`,
+    `${prefix}You have ${total} saved message${total === 1 ? '' : 's'}. ` +
+    `To enter a message I D, press 1. To listen through them, press 2.`,
     { numDigits: 1 });
+}
+
+/* Plays a saved message with the keys live, so the caller can act the
+ * moment they recognise it instead of sitting through the whole thing.
+ * In this one menu 9 means the previous message rather than going back,
+ * which is why the step is in NO_NAV_STEPS; star still leaves. */
+function browsePlay(twiml, m, retry = false) {
+  const gather = livelyVoice(twiml.gather({
+    numDigits: 1, finishOnKey: '', action: `${BASE_URL}/voice/handle`,
+    method: 'POST', timeout: 6,
+  }));
+  if (retry) gather.say("Sorry, that's not one of the options.", SAY_OPTS);
+  gather.say(`Message ${spokenDigits(m.id).split(' ').join(', ')}. ${m.title || 'Untitled'}.`, SAY_OPTS);
+  if (m.audio_url || m.has_audio) gather.play(`${BASE_URL}/api/messages/${m.id}/audio`);
+  else if (m.text_content) gather.say(m.text_content, SAY_OPTS);
+  twiml.redirect(`${BASE_URL}/voice/repeat`);
+}
+
+function deleteConfirmPrompt(twiml, m) {
+  gatherDigits(twiml, `${BASE_URL}/voice/handle`,
+    `Delete message ${spokenDigits(m.id).split(' ').join(', ')}? ` +
+    `To confirm, press 7 again. To keep it, press any other key.`,
+    { numDigits: 1, finishOnKey: '', noNav: true });
 }
 
 function messageIdPrompt(twiml, retry = false) {
