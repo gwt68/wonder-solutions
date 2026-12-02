@@ -3,7 +3,7 @@ const router = express.Router();
 const twilio = require('twilio');
 const { DateTime } = require('luxon');
 const pool = require('../db/pool');
-const { generateForMessage } = require('../lib/mmsMedia');
+const { generateForMessage, toMp3 } = require('../lib/mmsMedia');
 const { createSendBatch } = require('./sends');
 const { handleGroupPost, lookupGroupNumber } = require('./groupChat');
 
@@ -3040,6 +3040,21 @@ async function saveInboundMedia({ user, from, body, media }) {
 
   const isAudio = (pick.type || '').startsWith('audio/');
 
+  // Phones send voice notes as AMR or 3GPP. Browsers cannot play either,
+  // and Twilio's call playback does not accept them, so the recording
+  // would only ever have worked over MMS. Convert it on the way in.
+  let stored = buffer;
+  let storedMime = pick.type || (isAudio ? 'audio/mpeg' : 'image/jpeg');
+  if (isAudio && !/(mpeg|mp3|wav)/i.test(storedMime)) {
+    try {
+      stored = await toMp3(buffer);
+      storedMime = 'audio/mpeg';
+      console.log(`inbound audio converted from ${pick.type} to mp3: ${buffer.length} -> ${stored.length} bytes`);
+    } catch (err) {
+      console.error('inbound audio conversion failed, storing as received:', err.message);
+    }
+  }
+
   const { rows: trustedRows } = await pool.query(
     'SELECT 1 FROM trusted_phones WHERE user_id = $1 AND phone_number = $2', [user.id, from]
   );
@@ -3067,8 +3082,8 @@ async function saveInboundMedia({ user, from, body, media }) {
       title,
       isAudio ? 'voice_note' : 'image',
       caption,
-      buffer,
-      pick.type || (isAudio ? 'audio/mpeg' : 'image/jpeg'),
+      stored,
+      storedMime,
       user.id,
       !isTrusted,
       from,

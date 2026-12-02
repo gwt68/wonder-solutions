@@ -82,6 +82,29 @@ async function encode(audioBuffer) {
   }
 }
 
+/**
+ * Converts anything ffmpeg can read into speech-grade mono MP3.
+ * Phones send voice notes as AMR or 3GPP, which browsers cannot play and
+ * Twilio's call playback does not accept, so inbound audio is converted
+ * on arrival rather than stored in a format only MMS can use.
+ */
+async function toMp3(buffer, bitrate = '32k') {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'conv-'));
+  const inPath = path.join(dir, 'input');
+  const outPath = path.join(dir, 'output.mp3');
+  try {
+    await fs.writeFile(inPath, buffer);
+    await runFfmpeg([
+      '-y', '-i', inPath,
+      '-c:a', 'libmp3lame', '-b:a', bitrate, '-ac', '1', '-ar', '22050',
+      outPath,
+    ]);
+    return await fs.readFile(outPath);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 /** Pulls a message's audio, wherever it lives, into memory. */
 async function loadAudio(message) {
   if (message.audio_data) return message.audio_data;
@@ -106,12 +129,26 @@ async function loadAudio(message) {
 async function generateForMessage(messageId) {
   try {
     const { rows } = await pool.query(
-      'SELECT id, audio_data, audio_url FROM messages WHERE id = $1', [messageId]
+      'SELECT id, audio_data, audio_mime_type, audio_url FROM messages WHERE id = $1', [messageId]
     );
     if (!rows.length) return;
 
     const audio = await loadAudio(rows[0]);
     if (!audio || !audio.length) return;
+
+    // A voice note recorded on a phone arrives already compressed, often
+    // well under the limit. Re-encoding one only makes it bigger and
+    // worse, so anything that already fits is kept exactly as it is.
+    if (audio.length <= TARGET_BYTES) {
+      await pool.query(
+        `UPDATE messages SET mms_media = $1, mms_media_mime = $2,
+                mms_media_bytes = $3, mms_media_state = 'ready'
+          WHERE id = $4`,
+        [audio, rows[0].audio_mime_type || 'audio/mpeg', audio.length, messageId]
+      );
+      console.log(`mms media: message ${messageId} already fits at ${audio.length} bytes, kept as is`);
+      return;
+    }
 
     const result = await encode(audio);
 
@@ -141,4 +178,4 @@ async function generateForMessage(messageId) {
   }
 }
 
-module.exports = { generateForMessage, encode, TARGET_BYTES };
+module.exports = { generateForMessage, encode, toMp3, TARGET_BYTES };
