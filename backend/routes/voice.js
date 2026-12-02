@@ -150,7 +150,11 @@ const PARENT_STEP = {
 };
 
 // Steps where the caller shouldn't be offered navigation — mid-authentication.
-const NO_NAV_STEPS = new Set(['pin_setup', 'pin_setup_confirm', 'pin_entry', 'pin_gate']);
+// The listening menu handles its own star and 0: the shared repeat
+// re-prompts with the default finish key, which would quietly stop pound
+// working as 'next' for the rest of the call.
+const NO_NAV_STEPS = new Set(['pin_setup', 'pin_setup_confirm', 'pin_entry', 'pin_gate',
+  'broadcast_message_select', 'broadcast_message_delete_confirm']);
 
 // Re-renders whichever menu a step belongs to, so an action never dumps the
 // caller back at the top by surprise.
@@ -1094,14 +1098,30 @@ case 'history_menu': {
       let i = session.data.browse_index || 0;
       const current = messages[i];
 
-      if (digits === '1') {
+      // Nothing to act on - a stale index, or the list went away. Go back
+      // rather than throwing mid-call.
+      if (!current) {
+        await showMenu('saved_entry', twiml, callSid, userId);
+        break;
+      }
+
+      if (digits === '*') {
+        await showMenu('saved_entry', twiml, callSid, userId);
+      } else if (!digits) {
+        // A timeout, not a wrong key. Re-offer the keys without replaying
+        // a recording that may run for minutes.
+        gatherDigits(twiml, `${BASE_URL}/voice/handle`,
+          'Still there? Press 1 to use this message, 2 to hear it again, ' +
+          'pound for the next one, 9 for the previous one, or 7 to delete it.',
+          { numDigits: 1, finishOnKey: '', noNav: true });
+      } else if (digits === '1') {
         await updateSession(callSid, 'broadcast_target_select', {
           broadcast_message_id: current.id,
           broadcast_message_title: current.title,
           broadcast_message_has_audio: !!(current.audio_url || current.has_audio),
         });
         broadcastTargetPrompt(twiml);
-      } else if (digits === '2') {
+      } else if (digits === '2' || digits === '0') {
         browsePlay(twiml, current);
       } else if (digits === '#') {
         i = (i + 1) % messages.length;
@@ -1127,7 +1147,18 @@ case 'history_menu': {
       const doomed = messages[i];
 
       if (digits === '7' && doomed) {
-        await pool.query('DELETE FROM messages WHERE id = $1 AND user_id = $2', [doomed.id, userId]);
+        try {
+          await pool.query('DELETE FROM messages WHERE id = $1 AND user_id = $2', [doomed.id, userId]);
+        } catch (err) {
+          // A message that has been broadcast is referenced by its sends,
+          // so the database may refuse to remove it.
+          console.error(`could not delete message ${doomed.id}:`, err.message);
+          say(twiml, "I couldn't delete that one, it's been sent out already. You can remove it from the website.");
+          await updateSession(callSid, 'broadcast_message_select', { browse_index: i });
+          browsePlay(twiml, doomed);
+          break;
+        }
+
         const left = messages.filter((m) => m.id !== doomed.id);
         say(twiml, `Message ${spokenDigits(doomed.id).split(' ').join(', ')} deleted.`);
 
@@ -1143,10 +1174,12 @@ case 'history_menu': {
           total_saved: Math.max((session.data.total_saved || left.length) - 1, left.length),
         });
         browsePlay(twiml, left[next]);
-      } else {
+      } else if (doomed) {
         say(twiml, 'Kept.');
         await updateSession(callSid, 'broadcast_message_select', { browse_index: i });
-        browsePlay(twiml, messages[i]);
+        browsePlay(twiml, doomed);
+      } else {
+        await showMenu('saved_entry', twiml, callSid, userId);
       }
       break;
     }
