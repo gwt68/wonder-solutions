@@ -1146,7 +1146,7 @@ case 'history_menu': {
       const i = session.data.browse_index || 0;
       const doomed = messages[i];
 
-      if (digits === '7' && doomed) {
+      if (digits === '1' && doomed) {
         try {
           await pool.query('DELETE FROM messages WHERE id = $1 AND user_id = $2', [doomed.id, userId]);
         } catch (err) {
@@ -1881,7 +1881,7 @@ function browsePlay(twiml, m, retry = false) {
 function deleteConfirmPrompt(twiml, m) {
   gatherDigits(twiml, `${BASE_URL}/voice/handle`,
     `Delete message ${spokenDigits(m.id).split(' ').join(', ')}? ` +
-    `To confirm, press 7 again. To keep it, press any other key.`,
+    `To confirm, press 1. To keep it, press any other key.`,
     { numDigits: 1, finishOnKey: '', noNav: true });
 }
 
