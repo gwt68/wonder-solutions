@@ -70,6 +70,14 @@ export default function Settings() {
     import.meta.env.VITE_PORTAL === 'groups' ||
     (localStorage.getItem('wonder_account_type') || 'full') === 'groups';
 
+  // Conferences are on unless switched off, but a groups-tier portal has no
+  // Conference page at all, so showing its settings there is just confusing.
+  const perms = (() => {
+    try { return JSON.parse(localStorage.getItem('wonder_permissions') || '{}'); }
+    catch { return {}; }
+  })();
+  const showConferences = !isGroupsTier && perms.can_use_conferences !== false;
+
   const [open, setOpen] = useState(null); // which inline form is showing
 
   const [currentPin, setCurrentPin] = useState('');
@@ -265,9 +273,11 @@ export default function Settings() {
             </Group>
           )}
 
-          <Group title="Conference calls">
-            <ConferenceRows />
-          </Group>
+          {showConferences && (
+            <Group title="Conference calls">
+              <ConferenceRows />
+            </Group>
+          )}
 
           <Group title={t('settings_web_portal_access')}>
             <Row
